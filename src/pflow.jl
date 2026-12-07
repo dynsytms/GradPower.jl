@@ -1,4 +1,5 @@
-function resfun!(f::AbstractArray, x::AbstractArray, vmag, vang, pinj, qinj, ybus_mat, bus_type, pq_idx, pqv_idx)
+# `ybus_t` below must be `sparse(transpose(Ybus))`: column `fr` of the CSC matrix is row `fr` of Ybus.
+function resfun!(f::AbstractArray, x::AbstractArray, vmag, vang, pinj, qinj, ybus_t, bus_type, pq_idx, pqv_idx)
     fill!(f, 0.0)
     npq = sum(bus_type .== 1)
     nbus = length(bus_type)
@@ -14,14 +15,14 @@ function resfun!(f::AbstractArray, x::AbstractArray, vmag, vang, pinj, qinj, ybu
     end
 
     # Get rows and non-zero values
-    rows = rowvals(ybus_mat)
-    vals = nonzeros(ybus_mat)
+    rows = rowvals(ybus_t)
+    vals = nonzeros(ybus_t)
 
     for fr in 1:nbus
         if pq_idx[fr] > 0
             f[pq_idx[fr]] -= qinj[fr]
 
-            for i in nzrange(ybus_mat, fr)
+            for i in nzrange(ybus_t, fr)
                 to = rows[i]
                 val = vals[i]
                 gij = real(val)
@@ -36,7 +37,7 @@ function resfun!(f::AbstractArray, x::AbstractArray, vmag, vang, pinj, qinj, ybu
         if pqv_idx[fr] > 0
             f[npq + pqv_idx[fr]] -= pinj[fr]
 
-            for i in nzrange(ybus_mat, fr)
+            for i in nzrange(ybus_t, fr)
                 to = rows[i]
                 val = vals[i]
                 gij = real(val)
@@ -50,11 +51,11 @@ function resfun!(f::AbstractArray, x::AbstractArray, vmag, vang, pinj, qinj, ybu
     end
 end
 
-function compute_jac_nnz(ybus_mat::SparseMatrixCSC{ComplexF64, Int64}, pq_idx::Vector{Int64}, pqv_idx::Vector{Int64})
+function compute_jac_nnz(ybus_t::SparseMatrixCSC{ComplexF64, Int64}, pq_idx::Vector{Int64}, pqv_idx::Vector{Int64})
     nnz = 0
-    for i in 1:size(ybus_mat, 2)
-        for j in nzrange(ybus_mat, i)
-            to = rowvals(ybus_mat)[j]
+    for i in 1:size(ybus_t, 2)
+        for j in nzrange(ybus_t, i)
+            to = rowvals(ybus_t)[j]
             if pq_idx[to] > 0 && pq_idx[i] > 0
                 nnz += 4
             elseif pq_idx[to] > 0 && pqv_idx[i] > 0
@@ -75,7 +76,7 @@ function fill_jacobian!(
     vang::Vector{Float64}, 
     pinj::Vector{Float64}, 
     qinj::Vector{Float64}, 
-    ybus_mat::SparseArrays.SparseMatrixCSC{ComplexF64, Int64}, 
+    ybus_t::SparseArrays.SparseMatrixCSC{ComplexF64, Int64}, 
     bus_type::Vector{Int64}, 
     pq_idx::Vector{Int64}, 
     pqv_idx::Vector{Int64}, 
@@ -86,8 +87,8 @@ function fill_jacobian!(
     npq = sum(bus_type .== 1)
     nbus = length(bus_type)
 
-    rows = rowvals(ybus_mat)
-    vals = nonzeros(ybus_mat)
+    rows = rowvals(ybus_t)
+    vals = nonzeros(ybus_t)
     
     for i in 1:nbus
         if pq_idx[i] > 0
@@ -106,11 +107,11 @@ function fill_jacobian!(
             vmag_fr_idx = pq_idx[fr]
             vang_fr_idx = npq + pqv_idx[fr]
 
-            bij = imag(ybus_mat[fr, fr])
+            bij = imag(ybus_t[fr, fr])
             accum_self_vmag = -2*vmag[fr]*bij
             accum_self_vang = 0.0
 
-            for i in nzrange(ybus_mat, fr)
+            for i in nzrange(ybus_t, fr)
                 to = rows[i]
                 if to == fr
                     continue
@@ -152,11 +153,11 @@ function fill_jacobian!(
         end
 
         if pqv_idx[fr] > 0
-            gij = real(ybus_mat[fr, fr])
+            gij = real(ybus_t[fr, fr])
             accum_self_vmag = 2*vmag[fr]*gij
             accum_self_vang = 0.0
 
-            for i in nzrange(ybus_mat, fr)
+            for i in nzrange(ybus_t, fr)
                 to = rows[i]
                 if to == fr
                     continue
@@ -208,18 +209,18 @@ function construct_jacobian(
     vang::Vector{Float64}, 
     pinj::Vector{Float64}, 
     qinj::Vector{Float64}, 
-    ybus_mat::SparseArrays.SparseMatrixCSC{ComplexF64, Int64}, 
+    ybus_t::SparseArrays.SparseMatrixCSC{ComplexF64, Int64}, 
     bus_type::Vector{Int64}, 
     pq_idx::Vector{Int64}, 
     pqv_idx::Vector{Int64}
 )::SparseArrays.SparseMatrixCSC{Float64, Int64}
-    nnz = compute_jac_nnz(ybus_mat, pq_idx, pqv_idx)
+    nnz = compute_jac_nnz(ybus_t, pq_idx, pqv_idx)
 
     row_jac = zeros(Int64, nnz)
     col_jac = zeros(Int64, nnz)
     val_jac = zeros(Float64, nnz)
 
-    fill_jacobian!(x, vmag, vang, pinj, qinj, ybus_mat, bus_type, pq_idx, pqv_idx, row_jac, col_jac, val_jac)
+    fill_jacobian!(x, vmag, vang, pinj, qinj, ybus_t, bus_type, pq_idx, pqv_idx, row_jac, col_jac, val_jac)
     return sparse(row_jac, col_jac, val_jac)
 end
 
@@ -230,7 +231,7 @@ function update_jacobian!(
     vang::Vector{Float64}, 
     pinj::Vector{Float64}, 
     qinj::Vector{Float64}, 
-    ybus_mat::SparseArrays.SparseMatrixCSC{ComplexF64, Int64}, 
+    ybus_t::SparseArrays.SparseMatrixCSC{ComplexF64, Int64}, 
     bus_type::Vector{Int64}, 
     pq_idx::Vector{Int64}, 
     pqv_idx::Vector{Int64}
@@ -240,16 +241,16 @@ function update_jacobian!(
     col_jac = zeros(Int64, length(jac_mat.nzval))
     val_jac = zeros(Float64, length(jac_mat.nzval))
 
-    fill_jacobian!(x, vmag, vang, pinj, qinj, ybus_mat, bus_type, pq_idx, pqv_idx, row_jac, col_jac, val_jac)
+    fill_jacobian!(x, vmag, vang, pinj, qinj, ybus_t, bus_type, pq_idx, pqv_idx, row_jac, col_jac, val_jac)
     J = sparse(row_jac, col_jac, val_jac)
     jac_mat.rowval .= J.rowval
     jac_mat.colptr .= J.colptr
     jac_mat.nzval .= J.nzval
 end
 
-function compute_pinj!(sinj, v, ybus_mat, nbus)
-    rows = rowvals(ybus_mat)
-    vals = nonzeros(ybus_mat)
+function compute_pinj!(sinj, v, ybus_t, nbus)
+    rows = rowvals(ybus_t)
+    vals = nonzeros(ybus_t)
 
     for fr_bus in 1:nbus
 
@@ -260,7 +261,7 @@ function compute_pinj!(sinj, v, ybus_mat, nbus)
         vang_i = v[2*fr_bus]
         angleij = 0.0
 
-        for i in nzrange(ybus_mat, fr_bus)
+        for i in nzrange(ybus_t, fr_bus)
             val = vals[i]
             gij = real(val)
             bij = imag(val)
@@ -290,6 +291,8 @@ reactive limits. Most users want [`runpf!`](@ref).
 function runpf(psys::PowerSystem; verbose=false, fdiff=false)
 
     prF = psys.profiler
+
+    ybus_t = sparse(transpose(psys.network.ybus))
 
     bus_type = [bus.type for bus in psys.buses]
     vmag = [bus.v0m for bus in psys.buses]
@@ -332,17 +335,17 @@ function runpf(psys::PowerSystem; verbose=false, fdiff=false)
 
     # NLsolve set up
     function func!(f::AbstractArray, x::AbstractArray)
-        @timeit prF "pflow: resfun" resfun!(f, x, vmag, vang, pinj, qinj, psys.network.ybus, bus_type, pq_idx, pqv_idx)
+        @timeit prF "pflow: resfun" resfun!(f, x, vmag, vang, pinj, qinj, ybus_t, bus_type, pq_idx, pqv_idx)
     end
 
     function jac!(jac::AbstractArray, x::AbstractArray)
-        @timeit prF "pflow: update_jac" update_jacobian!(jac, x, vmag, vang, pinj, qinj, psys.network.ybus, bus_type, pq_idx, pqv_idx)
+        @timeit prF "pflow: update_jac" update_jacobian!(jac, x, vmag, vang, pinj, qinj, ybus_t, bus_type, pq_idx, pqv_idx)
     end
 
     if fdiff
         @timeit prF "pflow: nlsolve - fdiff" result = nlsolve(func!, x0, method=:newton, iterations=50, show_trace=verbose)
     else
-        J0 = construct_jacobian(x0, vmag, vang, pinj, qinj, psys.network.ybus, bus_type, pq_idx, pqv_idx)
+        J0 = construct_jacobian(x0, vmag, vang, pinj, qinj, ybus_t, bus_type, pq_idx, pqv_idx)
         f0 = zero(x0)
         df = OnceDifferentiable(func!, jac!, x0, f0, J0)
         @timeit prF "pflow: nlsolve - jac" result = nlsolve(df, x0, method=:newton, iterations=50, show_trace=verbose)
@@ -367,7 +370,7 @@ function runpf(psys::PowerSystem; verbose=false, fdiff=false)
     # Sinj = [pinj1, qinj1, pinj2, qinj2, ...]
     v = Array(vec([vmag vang]'))
     sinj = zeros(length(v))
-    compute_pinj!(sinj, v, psys.network.ybus, nbuses)
+    compute_pinj!(sinj, v, ybus_t, nbuses)
     psol = PowerFlowSolution(v, sinj, converged(result))
     return psol
 end

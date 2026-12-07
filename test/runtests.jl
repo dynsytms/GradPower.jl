@@ -14,6 +14,7 @@ include("test_case9data.jl")
     end
     @testset "power flow" begin
         include("test_pflow.jl")
+        include("test_pflow_phase_shift.jl")
         include("test_pflow_qlimits.jl")
         include("test_cpf.jl")
         include("test_cpf_events.jl")
