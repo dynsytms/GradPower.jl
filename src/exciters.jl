@@ -31,13 +31,33 @@ end
 """
     _esdc1a_sat_coefficients(E1, SE1, E2, SE2) -> (sat_a, sat_b)
 
-Quadratic saturation: Se(e_fd) = sat_b * (e_fd - sat_a)^2 for e_fd > sat_a,
-zero otherwise. Coefficients chosen so Se(E1)=SE1·E1, Se(E2)=SE2·E2.
-Returns (0.0, 0.0) when any of the inputs is non-positive (no saturation).
-Returns (0.0, 0.0) when saturation data is absent.
+Quadratic saturation: Se(e_fd) = sat_b * max(e_fd - sat_a, 0)^2, with
+coefficients chosen so Se(E1) = SE1·E1 and Se(E2) = SE2·E2.
+
+The saturation factor SE(E) is nondecreasing in E (IEEE Std 421.5), so the
+inputs are normalized before the fit:
+
+  1. If E1 > E2 and 0 <= SE1 < SE2, the pairs are listed in descending E with
+     ascending SE. The E values are swapped (SE1, SE2 stay in place) so that
+     both ascend.
+  2. If SE1 == 0 (and SE2 > 0), SE1 is replaced by 0.001 so the lower point
+     still defines a vertex.
+
+Returns (0.0, 0.0), i.e. no saturation, when E1 or E2 is non-positive, SE2 is
+non-positive, SE1 is negative, E1 == E2 after normalization (two points at one
+abscissa cannot be fitted), or the two points coincide in Se (a == 1).
 """
 function _esdc1a_sat_coefficients(E1::Float64, SE1::Float64, E2::Float64, SE2::Float64)
-    if E1 <= 0.0 || E2 <= 0.0 || SE1 <= 0.0 || SE2 <= 0.0
+    if E1 <= 0.0 || E2 <= 0.0 || SE1 < 0.0 || SE2 <= 0.0
+        return 0.0, 0.0
+    end
+    if E1 > E2 && SE1 < SE2
+        E1, E2 = E2, E1
+    end
+    if SE1 == 0.0
+        SE1 = 0.001
+    end
+    if E1 == E2
         return 0.0, 0.0
     end
     a = sqrt(SE1*E1 / (SE2*E2))
