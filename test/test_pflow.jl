@@ -41,7 +41,7 @@ end
         append!(volt, (bus.v0m, bus.v0a))
     end
     sinj = zeros(length(volt))
-    GradPower.compute_pinj!(sinj, volt, ps.network.ybus, length(ps.buses))
+    GradPower.compute_pinj!(sinj, volt, sparse(transpose(ps.network.ybus)), length(ps.buses))
     local_pd = sum(load.pd for load in ps.loads if load.bus == slack_bus)
 
     @test slack_gen.psch ≈ sinj[2 * slack_bus - 1] + local_pd atol=1e-10
