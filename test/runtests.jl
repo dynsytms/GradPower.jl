@@ -24,6 +24,7 @@ include("test_case9data.jl")
         include("test_cpf_statistics.jl")
     end
     include("test_matpower_parser.jl")
+    include("test_impedance_correction.jl")
     include("test_dyr_coverage.jl")
     include("test_state_metadata.jl")
     include("test_regression_helpers.jl")

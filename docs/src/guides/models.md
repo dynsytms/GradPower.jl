@@ -4,11 +4,19 @@
 
 | format | read with | contains |
 |:--|:--|:--|
-| PSS/E `.raw` (v33) | `from_psse(raw, dyr)` | buses, loads, fixed shunts, generators, lines, 2- and 3-winding transformers |
+| PSS/E `.raw` (v33) | `from_psse(raw, dyr)` | buses, loads, fixed shunts, generators, lines, 2- and 3-winding transformers, switched shunts, transformer impedance correction tables |
 | PSS/E `.dyr` | `from_psse(raw, dyr)` | machine and controller models |
 | MATPOWER `.m` | `GradPower.read_matpower_case(file)` | static network (power flow only) |
 
 `from_psse(raw, nothing)` reads a network without dynamics, for power flow alone.
+
+Transformer impedance correction tables (`TAB1`/`TAB2`/`TAB3`) are applied when
+reading a `.raw` file. The scaling factor is interpolated linearly in the table,
+clamped at its end points, from the winding's phase shift angle (`COD = ±3`) or
+its off-nominal tap ratio (otherwise). It multiplies the series impedance of a
+two-winding transformer, or the star-leg impedance of the corresponding winding
+of a three-winding transformer. Unused trailing `(T, F)` pairs written as zeros
+are dropped, and tables whose `T` values are not strictly increasing are rejected.
 
 ## Device models
 
