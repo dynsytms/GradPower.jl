@@ -688,6 +688,7 @@ function create_device_vector(devices;
     skipped_orphan_ctrl = 0
     unknown_types = String[]
     redirected_types = String[]
+    sat_corrected = Tuple{String,Int64,String,Bool,Bool}[]
     kept_gen_keys = Set{Tuple{Int64,String}}()
 
     parsed = Tuple{GradPower.AbstractDeviceType,String}[]
@@ -699,6 +700,10 @@ function create_device_vector(devices;
                 from_data_fields(device_type, device; mech_input) :
                 from_data_fields(device_type, device)
             push!(parsed, (dev, String(device_type_name)))
+            swap, zero_se1 = sat_point_corrections(device_type, device)
+            if swap || zero_se1
+                push!(sat_corrected, (String(device_type_name), dev.bus, String(dev.id), swap, zero_se1))
+            end
         elseif surrogates && haskey(DYR_SURROGATE_MAP, device_type_name)
             # Stand-in, not an implementation -- tracked separately from native.
             dev = DYR_SURROGATE_MAP[device_type_name](device)
@@ -779,6 +784,15 @@ function create_device_vector(devices;
                      Valid only to get a case running end to end -- never for validation,
                      parameter studies, or published results. See DYR_LOCAL_SURROGATE_MAP."""
         end
+    end
+    if !isempty(sat_corrected)
+        nswap = count(r -> r[4], sat_corrected)
+        nzero = count(r -> r[5], sat_corrected)
+        shown = join(("$(r[1]) bus $(r[2]) id $(r[3])" for r in first(sat_corrected, 5)), ", ")
+        more = length(sat_corrected) > 5 ? ", ..." : ""
+        @warn """Exciter saturation data normalized in $(length(sat_corrected)) .dyr record(s): $shown$more
+                 $nswap with E1 > E2 but SE1 < SE2 (E values swapped so SE(E) is nondecreasing),
+                 $nzero with SE1 = 0 < SE2 (SE1 set to 0.001). See `_esdc1a_sat_coefficients`."""
     end
     if !isempty(unknown_types)
         counts = Dict{String,Int}()

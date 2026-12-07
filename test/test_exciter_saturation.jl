@@ -1,4 +1,5 @@
 using Test
+using Logging
 using GradPower
 
 const _sat_coeffs = GradPower._esdc1a_sat_coefficients
@@ -51,6 +52,24 @@ _sat_value(a, b, x) = b * max(x - a, 0.0)^2
         ar, br = _sat_coeffs(3.0, 0.1, 4.0, 0.5)
         @test a ≈ ar rtol=1e-12
         @test b ≈ br rtol=1e-12
+    end
+
+    @testset "normalization is reported when parsing .dyr records" begin
+        @test GradPower._sat_point_corrections(4.7276, 0.0081, 3.5457, 0.0186) == (true, false)
+        @test GradPower._sat_point_corrections(2.0, 0.0, 3.0, 0.4) == (false, true)
+        @test GradPower._sat_point_corrections(3.0, 0.0, 2.0, 0.4) == (true, true)
+        @test GradPower._sat_point_corrections(2.846, 0.0811, 3.795, 0.3162) == (false, false)
+        @test GradPower._sat_point_corrections(0.0, 0.0, 3.0, 0.4) == (false, false)
+
+        genrou = "1,'GENROU',1,6.1,0.05,1.0,0.15,3.38,0.0,1.575,1.512,0.2910,0.39,0.1733,0.0787,0,0,/"
+        esdc1a(sat) = "1,'ESDC1A',1,0.0,25.0,0.2,0.0,0.0,1.0,-1.0,-0.05,0.57,0.091,0.35,0.0,$sat,/"
+        mktemp() do path, io
+            write(io, genrou, "\n", esdc1a("4.7276,0.0081,3.5457,0.0186"), "\n")
+            close(io)
+            @test_logs (:warn, r"normalized in 1 \.dyr record.*ESDC1A bus 1 id 1"s) match_mode=:any GradPower.PowerSystemDynamics(path)
+        end
+        @test_logs min_level=Logging.Warn GradPower.PowerSystemDynamics(
+            joinpath(@__DIR__, "..", "examples", "2bus_ESDC1A.dyr"))
     end
 
     @testset "saturation is nonnegative and nondecreasing" begin
