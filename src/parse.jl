@@ -479,6 +479,26 @@ function mat_to_grad(mpc)
     return ps
 end
 
+# Piecewise-linear scaling factor from a PSS/E impedance correction table,
+# clamped to the first/last (T, F) points. `x` is the off-nominal tap ratio
+# (pu) or phase shift angle (degrees), per the winding's control mode.
+function _impcorr_factor(tables::AbstractDict, tab::Int, x::Float64)
+    tab <= 0 && return 1.0
+    pts = get(tables, tab, nothing)
+    if pts === nothing
+        @warn "Impedance correction table $tab is referenced by a transformer but not defined; using factor 1.0" _id=Symbol("impcorr_missing_$tab") maxlog=1
+        return 1.0
+    end
+    x <= pts[1][1] && return pts[1][2]
+    x >= pts[end][1] && return pts[end][2]
+    k = findlast(p -> p[1] <= x, pts)
+    t0, f0 = pts[k]
+    t1, f1 = pts[k + 1]
+    return f0 + (f1 - f0) * (x - t0) / (t1 - t0)
+end
+
+_impcorr_x(cod::Int, ang::Float64, ratio::Float64) = abs(cod) == 3 ? ang : ratio
+
 function raw_to_grad(raw::PsystemRaw)
     # Initialize empty arrays
     buses = Bus[]
@@ -531,6 +551,12 @@ function raw_to_grad(raw::PsystemRaw)
             x12 = tran.x*(baseMVA/tran.sbase12)*(volt2)^2.0
         elseif tran.CZ == 3
             @assert false "Not implemented yet"
+        end
+
+        if tran.TAB1 > 0
+            f = _impcorr_factor(raw.impedance_corrections, tran.TAB1, _impcorr_x(tran.COD1, tran.ANG1, volt1))
+            r12 *= f
+            x12 *= f
         end
 
         tap = volt1/volt2
@@ -601,6 +627,20 @@ function raw_to_grad(raw::PsystemRaw)
             r1 = 0.5*(r12 + r13 - r23); x1 = 0.5*(x12 + x13 - x23)
             r2 = 0.5*(r12 - r13 + r23); x2 = 0.5*(x12 - x13 + x23)
             r3 = 0.5*(r13 + r23 - r12); x3 = 0.5*(x13 + x23 - x12)
+
+            # Impedance correction scales the star-leg impedance of each winding.
+            if tran.TAB1 > 0
+                f1 = _impcorr_factor(raw.impedance_corrections, tran.TAB1, _impcorr_x(tran.COD1, tran.ANG1, volt1))
+                r1 *= f1; x1 *= f1
+            end
+            if tran.TAB2 > 0
+                f2 = _impcorr_factor(raw.impedance_corrections, tran.TAB2, _impcorr_x(tran.COD2, tran.ANG2, volt2))
+                r2 *= f2; x2 *= f2
+            end
+            if tran.TAB3 > 0
+                f3 = _impcorr_factor(raw.impedance_corrections, tran.TAB3, _impcorr_x(tran.COD3, tran.ANG3, volt3))
+                r3 *= f3; x3 *= f3
+            end
 
             # status code: 1 -> all in service, 2 -> wind2 out, 3 -> wind3 out, 4 -> wind1 out, 0 -> all out
             s1, s2, s3 = if tran.status == 1

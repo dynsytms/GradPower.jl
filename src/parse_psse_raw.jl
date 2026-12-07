@@ -440,6 +440,7 @@ mutable struct PsystemRaw
     transformers::Array{TransformerRaw, 1}
     transthree::Array{ThreeTransformerRaw, 1}
     switched_shunts::Array{SwitchedShuntRaw, 1}
+    impedance_corrections::Dict{Int,Vector{Tuple{Float64,Float64}}}
 end
 
 function PsystemRaw(line::String)
@@ -452,7 +453,8 @@ function PsystemRaw(line::String)
     transformers = []
     transthree = []
     switched_shunts = []
-    sys = PsystemRaw(baseMVA, buses, loads, shunts, branches, gens, transformers, transthree, switched_shunts)
+    impedance_corrections = Dict{Int,Vector{Tuple{Float64,Float64}}}()
+    sys = PsystemRaw(baseMVA, buses, loads, shunts, branches, gens, transformers, transthree, switched_shunts, impedance_corrections)
     return sys
 end
 
@@ -547,11 +549,48 @@ function add_transformers!(sys::PsystemRaw, f::IOStream)
     end
 end
 
-function add_switched_shunts!(sys::PsystemRaw, f::IOStream)
-    # Skip section headers (areas, DC links, FACTS, etc.) until we hit switched shunts or EOF.
+function impedance_correction_values(line::AbstractString)
+    body = strip(split(line, '/'; limit=2)[1])
+    vals = [parse(Float64, strip(tok)) for tok in split(body, ',') if !isempty(strip(tok))]
+    return vals, endswith(body, ',')
+end
+
+function add_impedance_corrections!(sys::PsystemRaw, f::IOStream)
     while !eof(f)
         line = readline(f)
-        if occursin("BEGIN SWITCHED SHUNT DATA", line)
+        if occursin("END OF IMPEDANCE CORRECTION DATA", line)
+            break
+        elseif isempty(strip(line))
+            continue
+        end
+        vals, trailing = impedance_correction_values(line)
+        # A record is I followed by (T, F) pairs; it continues on the next line
+        # if a pair is incomplete or the line ends with a comma.
+        while iseven(length(vals)) || trailing
+            next = eof(f) ? "" : readline(f)
+            (isempty(strip(next)) || occursin("END OF IMPEDANCE CORRECTION DATA", next)) &&
+                error("Impedance correction table $(Int(vals[1])) is truncated: expected (T, F) pairs")
+            more, trailing = impedance_correction_values(next)
+            append!(vals, more)
+        end
+        tab = Int(vals[1])
+        pairs = [(vals[i], vals[i+1]) for i in 2:2:length(vals)-1 if vals[i+1] != 0.0]
+        isempty(pairs) && error("Impedance correction table $tab has no (T, F) points")
+        all(pairs[i][1] < pairs[i+1][1] for i in 1:length(pairs)-1) ||
+            error("Impedance correction table $tab: T values must be strictly increasing, got $(first.(pairs))")
+        haskey(sys.impedance_corrections, tab) && error("Duplicate impedance correction table $tab")
+        sys.impedance_corrections[tab] = pairs
+    end
+end
+
+function add_switched_shunts!(sys::PsystemRaw, f::IOStream)
+    # Skip section headers (areas, DC links, FACTS, etc.) until we hit switched shunts or EOF,
+    # capturing impedance correction tables on the way.
+    while !eof(f)
+        line = readline(f)
+        if occursin("BEGIN IMPEDANCE CORRECTION DATA", line)
+            add_impedance_corrections!(sys, f)
+        elseif occursin("BEGIN SWITCHED SHUNT DATA", line)
             break
         end
     end
