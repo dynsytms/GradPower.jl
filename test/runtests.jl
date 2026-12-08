@@ -33,6 +33,7 @@ end
 @testset "dynamic" begin
     include("test_integrate.jl")
     include("test_tgov1_limits.jl")
+    include("test_exciter_saturation.jl")
     include("test_recorder.jl")
     include("test_results.jl")
     include("test_queries.jl")

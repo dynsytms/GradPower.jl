@@ -29,15 +29,53 @@ function ESDC1A(bus, id, Ka, Ta, Kf, Tf, Ke, Te, Tr, Ae, Be)
 end
 
 """
+    _sat_point_corrections(E1, SE1, E2, SE2) -> (swap, zero_se1)
+
+Which normalizations `_esdc1a_sat_coefficients` applies to valid saturation
+data (E1, E2, SE2 > 0, SE1 >= 0): `swap` when E descends while SE ascends,
+`zero_se1` when SE1 == 0 is replaced by 0.001.
+"""
+function _sat_point_corrections(E1::Float64, SE1::Float64, E2::Float64, SE2::Float64)
+    valid = E1 > 0.0 && E2 > 0.0 && SE1 >= 0.0 && SE2 > 0.0
+    return (valid && E1 > E2 && SE1 < SE2, valid && SE1 == 0.0)
+end
+
+# Per-model hook: which saturation normalizations a .dyr record triggers.
+sat_point_corrections(::Type, fields) = (false, false)
+
+"""
     _esdc1a_sat_coefficients(E1, SE1, E2, SE2) -> (sat_a, sat_b)
 
-Quadratic saturation: Se(e_fd) = sat_b * (e_fd - sat_a)^2 for e_fd > sat_a,
-zero otherwise. Coefficients chosen so Se(E1)=SE1·E1, Se(E2)=SE2·E2.
-Returns (0.0, 0.0) when any of the inputs is non-positive (no saturation).
-Returns (0.0, 0.0) when saturation data is absent.
+Quadratic saturation: Se(e_fd) = sat_b * max(e_fd - sat_a, 0)^2, with
+coefficients chosen so Se(E1) = SE1·E1 and Se(E2) = SE2·E2.
+
+The saturation factor SE(E) is nondecreasing in E (IEEE Std 421.5), so the
+inputs are normalized before the fit:
+
+  1. If E1 > E2 and 0 <= SE1 < SE2, the pairs are listed in descending E with
+     ascending SE. The E values are swapped (SE1, SE2 stay in place) so that
+     both ascend.
+  2. If SE1 == 0 (and SE2 > 0), SE1 is replaced by 0.001 so the lower point
+     still defines a vertex.
+
+Returns (0.0, 0.0), i.e. no saturation, when E1 or E2 is non-positive, SE2 is
+non-positive, SE1 is negative, E1 == E2 after normalization (two points at one
+abscissa cannot be fitted), or the two points coincide in Se (a == 1).
+
+See `_sat_point_corrections` for reporting which inputs were normalized.
 """
 function _esdc1a_sat_coefficients(E1::Float64, SE1::Float64, E2::Float64, SE2::Float64)
-    if E1 <= 0.0 || E2 <= 0.0 || SE1 <= 0.0 || SE2 <= 0.0
+    if E1 <= 0.0 || E2 <= 0.0 || SE1 < 0.0 || SE2 <= 0.0
+        return 0.0, 0.0
+    end
+    swap, zero_se1 = _sat_point_corrections(E1, SE1, E2, SE2)
+    if swap
+        E1, E2 = E2, E1
+    end
+    if zero_se1
+        SE1 = 0.001
+    end
+    if E1 == E2
         return 0.0, 0.0
     end
     a = sqrt(SE1*E1 / (SE2*E2))
@@ -73,6 +111,9 @@ function from_data_fields(::Type{ESDC1A}, fields::Vector{SubString{String}})
     sat_a, sat_b = _esdc1a_sat_coefficients(E1, SE1, E2, SE2)
     ESDC1A(bus, id, Ka, Ta, Kf, Tf, Ke, Te, Tr, sat_a, sat_b)
 end
+
+sat_point_corrections(::Type{ESDC1A}, fields) =
+    _sat_point_corrections((parse(Float64, fields[i]) for i in 16:19)...)
 
 function fill_pvec!(pvec::AbstractArray, dtype::ESDC1A)
     pvec[1] = dtype.Ka
