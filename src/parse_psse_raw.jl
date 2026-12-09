@@ -416,18 +416,64 @@ function ThreeTransformerRaw(line::String, line2::String, line3::String, line4::
     return transraw
 end
 
-mutable struct SwitchedShuntRaw
-    busn::Int64
-    status::Int64
-    binit::Float64
+# Split a raw-file record into trimmed fields: commas inside quoted strings do
+# not split, and an unquoted `/` starts a trailing comment.
+function raw_record_fields(line::AbstractString)
+    fields = String[]
+    buf = IOBuffer()
+    quote_char = nothing
+    for c in line
+        if quote_char !== nothing
+            c == quote_char && (quote_char = nothing)
+            write(buf, c)
+        elseif c == '\'' || c == '"'
+            quote_char = c
+            write(buf, c)
+        elseif c == ','
+            push!(fields, strip(String(take!(buf))))
+        elseif c == '/'
+            break
+        else
+            write(buf, c)
+        end
+    end
+    push!(fields, strip(String(take!(buf))))
+    return fields
 end
 
+# PSS/E switched shunt: `I, MODSW, ADJM, STAT, VSWHI, VSWLO, SWREM, RMPCT,
+# 'RMIDNT', BINIT, N1, B1, ..., N8, B8`. `binit` and the block susceptances are
+# in Mvar at 1 pu; `blocks` holds the (steps, Mvar per step) pairs with a
+# nonzero step count and size.
+mutable struct SwitchedShuntRaw
+    busn::Int64
+    modsw::Int64
+    adjm::Int64
+    status::Int64
+    vswhi::Float64
+    vswlo::Float64
+    swrem::Int64
+    binit::Float64
+    blocks::Vector{Tuple{Int64,Float64}}
+end
+
+SwitchedShuntRaw(busn::Integer, status::Integer, binit::Real) =
+    SwitchedShuntRaw(busn, 0, 0, status, 1.0, 1.0, 0, binit, Tuple{Int64,Float64}[])
+
 function SwitchedShuntRaw(line::String)
-    parts = split(strip(line, '\n'), ',')
-    busn = parse(Int64, parts[1])
-    status = length(parts) > 3 ? parse(Int64, parts[4]) : 0
-    binit = length(parts) > 9 ? parse(Float64, parts[10]) : 0.0
-    return SwitchedShuntRaw(busn, status, binit)
+    parts = raw_record_fields(line)
+    field(i) = i <= length(parts) ? parts[i] : ""
+    num(i, default) = isempty(field(i)) ? default : parse(Float64, field(i))
+    int(i, default) = Int64(round(num(i, default)))
+    blocks = Tuple{Int64,Float64}[]
+    for i in 11:2:length(parts)-1
+        n = int(i, 0)
+        b = num(i + 1, 0.0)
+        (n == 0 || b == 0.0) && continue
+        push!(blocks, (n, b))
+    end
+    return SwitchedShuntRaw(parse(Int64, parts[1]), int(2, 1), int(3, 0), int(4, 0),
+                            num(5, 1.0), num(6, 1.0), int(7, 0), num(10, 0.0), blocks)
 end
 
 mutable struct PsystemRaw

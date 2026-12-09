@@ -18,6 +18,14 @@ two-winding transformer, or the star-leg impedance of the corresponding winding
 of a three-winding transformer. Unused trailing `(T, F)` pairs written as zeros
 are dropped, and tables whose `T` values are not strictly increasing are rejected.
 
+Switched shunts enter the network at their `BINIT` susceptance. Their voltage
+control (`MODSW = 1`, discrete, local or remote regulation, `ADJM = 0` or `1`) is
+available in the power flow with `runpf!(sys; switch_shunts=true)`: shunts whose
+regulated bus is outside `[VSWLO, VSWHI]` step one block at a time until the
+voltage is back in band or the end of the ladder is reached, and the dynamics
+start from the switched values. It is off by default. See [`runpf!`](@ref) for
+the algorithm and its limits.
+
 ## Device models
 
 | PSS/E model | kind | differential / algebraic states |

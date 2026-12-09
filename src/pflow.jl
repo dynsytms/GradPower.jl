@@ -500,7 +500,8 @@ end
 
 """
     runpf!(psys; verbose=false, fdiff=false, enforce_q_limits=true,
-           max_q_outer=50, q_tol=1e-6)
+           max_q_outer=50, q_tol=1e-6, switch_shunts=false,
+           max_shunt_outer=20, v_tol=1e-6)
 
 Same as `runpf` but writes the solution back into the `PowerSystem` in place.
 
@@ -566,11 +567,73 @@ down to one. If even that one does not converge, or the initial solve does
 not, `runpf!` throws a `PowerFlowError` and the system keeps its last converged
 solution. (It used to write the diverged voltages back as if solved.)
 
+## Switched shunts (`switch_shunts`)
+
+PSS/E switched shunts (`MODSW = 1`) hold the voltage of a regulated bus inside
+`[VSWLO, VSWHI]` by switching blocks in and out. Without control they stay at
+`BINIT`, which can leave a lightly loaded pocket with its capacitors in and the
+voltage far above the band. With `switch_shunts=true` the power flow runs an
+outer loop around the Q-limit procedure above:
+
+ 1. Solve. For every controlled shunt compare the regulated voltage `V`
+    (`SWREM`, or the shunt's own bus) with the band: above `VSWHI + v_tol` the
+    shunt moves one step down its ladder, below `VSWLO - v_tol` one step up.
+    All violating shunts move at the same time, as PSS/E does.
+ 2. Update the shunt susceptance and the Ybus diagonal, restore bus types and
+    voltage setpoints, and solve again from scratch, so generator Q limits are
+    re-evaluated against the new shunts.
+ 3. Repeat until no shunt moves or `max_shunt_outer` is reached. Finally the
+    realified Ybus used by the dynamics is rebuilt.
+
+The ladder of achievable total susceptances comes from the blocks `Ni`/`Bi`.
+With `ADJM = 0` capacitor blocks switch in, and reactor blocks out, in input
+order and reverse order, so the ladder is the cumulative sums of each kind
+joined at zero. With `ADJM = 1` every subset of steps is reachable (if that is
+more than 10,000 distinct values the `ADJM = 0` ladder is used instead). The
+shunt starts exactly at `BINIT`, even when that is not on the ladder; a move
+goes to the nearest ladder point strictly beyond the current value, and nothing
+moves at the ends of the ladder.
+
+Hunting is prevented in the same way as the one-way Q pinning: each shunt
+remembers the direction of its first move, and if it would later have to move
+the opposite way it is locked where it is. Each trajectory is then monotone on a
+finite ladder, so the loop terminates. The price is that a shunt whose single
+step overshoots the whole band stops on whichever side it first reached.
+
+Moving every violating shunt at once can leave the power flow without a
+solution (removing a capacitor from a weak 69 kV pocket can collapse it). Each
+candidate set is first screened with a plain Newton solve from the current
+state; if that, or the full re-solve, fails the moves are undone and only the
+worst half (largest band violation) is tried, and so on down to one shunt. A
+single shunt whose next step has no solution is locked with a warning, and the
+last converged solution is always kept. If `max_shunt_outer` is reached while
+shunts could still move, a warning gives the count.
+
+Modelled: `MODSW = 1` shunts, local or remote regulation, `ADJM = 0` and `1`,
+in service only (`STAT = 1`). `MODSW = 2` (continuous) is treated as discrete
+over the same blocks, which is an approximation. `MODSW = 0` and `MODSW >= 3`
+(generator, VSC, FACTS, or admittance-setting control) are held at `BINIT`, and
+a warning gives the count. Control deadbands beyond the band itself, switching
+delays, and the `RMPCT` reactive sharing between several devices regulating
+one bus are not modelled. The default is off, in which case results are
+unchanged and `psys.switched_shunts` is ignored.
+
 Returns the number of buses left pinned at a limit.
 """
 function runpf!(psys::PowerSystem; verbose=false, fdiff=false,
                 enforce_q_limits::Bool=true, max_q_outer::Int=50,
-                q_tol::Float64=1e-6)
+                q_tol::Float64=1e-6, switch_shunts::Bool=false,
+                max_shunt_outer::Int=20, v_tol::Float64=1e-6)
+    qlim_kwargs = (; verbose, fdiff, enforce_q_limits, max_q_outer, q_tol)
+    if !switch_shunts || isempty(psys.switched_shunts)
+        return _runpf_qlim!(psys; qlim_kwargs...)
+    end
+    return _runpf_switched!(psys, qlim_kwargs, max_shunt_outer, v_tol)
+end
+
+function _runpf_qlim!(psys::PowerSystem; verbose=false, fdiff=false,
+                      enforce_q_limits::Bool=true, max_q_outer::Int=50,
+                      q_tol::Float64=1e-6)
     bus_to_gen = _bus_to_gen(psys)
 
     if !enforce_q_limits
@@ -663,5 +726,235 @@ function runpf!(psys::PowerSystem; verbose=false, fdiff=false,
                 @info "pflow: slack bus is outside its reactive limits (q=$q, [$qb, $qm]); slack is never limited"
         end
     end
+    return npin
+end
+
+# Direction (+1 up, -1 down, 0 none) a switched shunt asks for at bus voltage `v`.
+function _shunt_request(ss::SwitchedShunt, v::Float64, v_tol::Float64)
+    v > ss.vhi + v_tol && return -1
+    v < ss.vlo - v_tol && return 1
+    return 0
+end
+
+# Nearest ladder point strictly beyond `b` in direction `dir`, or `nothing` at the end.
+function _next_step(steps::Vector{Float64}, b::Float64, dir::Int)
+    if dir < 0
+        i = searchsortedlast(steps, b - 1e-9)
+        return i < 1 ? nothing : steps[i]
+    end
+    i = searchsortedfirst(steps, b + 1e-9)
+    return i > length(steps) ? nothing : steps[i]
+end
+
+function _add_shunt_susceptance!(psys::PowerSystem, ss::SwitchedShunt, db::Float64)
+    psys.shunts[ss.shunt].bsh += db
+    psys.network.ybus[ss.bus, ss.bus] += db * im
+    return nothing
+end
+
+function _runpf_switched!(psys::PowerSystem, qlim_kwargs, max_shunt_outer::Int, v_tol::Float64)
+    verbose = qlim_kwargs.verbose
+    nbus = length(psys.buses)
+    orig_type = [bus.type for bus in psys.buses]
+    v0m_set = [bus.v0m for bus in psys.buses]
+    ctrl = [k for (k, ss) in enumerate(psys.switched_shunts) if ss.mode == 1 || ss.mode == 2]
+    nfixed = length(psys.switched_shunts) - length(ctrl)
+    nfixed > 0 && @warn "pflow: $nfixed switched shunt(s) with MODSW other than 1 or 2 are held at BINIT" maxlog=1
+
+    npin = _runpf_qlim!(psys; qlim_kwargs...)
+    isempty(ctrl) && return npin
+
+    snapshot() = (types = [b.type for b in psys.buses], vm = [b.v0m for b in psys.buses],
+                  va = [b.v0a for b in psys.buses], psch = [g.psch for g in psys.gens],
+                  qsch = [g.qsch for g in psys.gens])
+    function restore!(snap)
+        for (i, b) in enumerate(psys.buses)
+            b.type = snap.types[i]; b.v0m = snap.vm[i]; b.v0a = snap.va[i]
+        end
+        for (i, g) in enumerate(psys.gens)
+            g.psch = snap.psch[i]; g.qsch = snap.qsch[i]
+        end
+    end
+
+    first_dir = Dict{Int,Int}()
+    locked = Set{Int}()
+    moved = Set{Int}()
+    changed = false
+    iters = 0
+
+    function plan()
+        moves = Tuple{Int,Float64,Float64,Int}[]    # (shunt index, new bsh, band excess, direction)
+        for k in ctrl
+            k in locked && continue
+            ss = psys.switched_shunts[k]
+            v = psys.buses[ss.reg_bus].v0m
+            dir = _shunt_request(ss, v, v_tol)
+            dir == 0 && continue
+            if get(first_dir, k, dir) != dir
+                push!(locked, k)
+                continue
+            end
+            target = _next_step(ss.steps, psys.shunts[ss.shunt].bsh, dir)
+            target === nothing && continue
+            push!(moves, (k, target, dir < 0 ? v - ss.vhi : ss.vlo - v, dir))
+        end
+        return moves
+    end
+
+    function apply!(sel)
+        old = Tuple{Int,Float64,ComplexF64}[]
+        for (k, target, _, _) in sel
+            ss = psys.switched_shunts[k]
+            b = psys.shunts[ss.shunt].bsh
+            push!(old, (k, b, psys.network.ybus[ss.bus, ss.bus]))
+            _add_shunt_susceptance!(psys, ss, target - b)
+        end
+        return old
+    end
+    function undo!(old)
+        for (k, b, y) in reverse(old)
+            ss = psys.switched_shunts[k]
+            psys.shunts[ss.shunt].bsh = b
+            psys.network.ybus[ss.bus, ss.bus] = y
+        end
+    end
+
+    bus_to_gen = _bus_to_gen(psys)
+
+    # Apply `sel` and prepare the bus types for the re-solve. Generator buses
+    # pinned at a reactive limit stay pinned, which keeps the re-solve warm,
+    # except those the shunt change has put on the wrong side of their
+    # setpoint (held at qmin with the voltage below setpoint, or at qmax with
+    # it above): those return to PV and the Q-limit procedure re-checks them.
+    function prepare!(sel)
+        old = apply!(sel)
+        qlim_kwargs.enforce_q_limits || return old
+        for i in 1:nbus
+            orig_type[i] == 2 && psys.buses[i].type == 1 || continue
+            gidx = bus_to_gen[i]
+            isempty(gidx) && continue
+            q = sum(psys.gens[g].qsch for g in gidx)
+            at_min = q <= sum(psys.gens[g].qmin for g in gidx) + qlim_kwargs.q_tol
+            v = psys.buses[i].v0m
+            if (at_min && v < v0m_set[i]) || (!at_min && v > v0m_set[i])
+                psys.buses[i].type = 2
+                psys.buses[i].v0m = v0m_set[i]
+            end
+        end
+        return old
+    end
+
+    # Return every original PV bus to PV at its setpoint, discarding Q pins.
+    function release_all!()
+        for i in 1:nbus
+            psys.buses[i].type = orig_type[i]
+            orig_type[i] == 1 || (psys.buses[i].v0m = v0m_set[i])
+        end
+    end
+
+    # Cheap feasibility screen: one plain Newton solve with the current pins,
+    # then, if that fails, one with every PV bus released. Returns whether a
+    # solution was found and its bus voltage magnitudes.
+    function screen(sel)
+        snap = snapshot()
+        old = prepare!(sel)
+        sol = runpf(psys; verbose=false, fdiff=qlim_kwargs.fdiff)
+        if !sol.converged
+            release_all!()
+            sol = runpf(psys; verbose=false, fdiff=qlim_kwargs.fdiff)
+        end
+        undo!(old)
+        restore!(snap)
+        return sol.converged, sol.volt[1:2:end]
+    end
+
+    # Apply `sel` and re-solve with the Q-limit procedure, first keeping the
+    # current pins and then with every PV bus released; on failure undo everything.
+    function attempt!(sel)
+        snap = snapshot()
+        old = prepare!(sel)
+        for warm in (true, false)
+            warm || (restore!(snap); release_all!())
+            try
+                _runpf_qlim!(psys; qlim_kwargs...)
+                return true
+            catch err
+                err isa PowerFlowError || rethrow()
+            end
+        end
+        undo!(old)
+        restore!(snap)
+        return false
+    end
+
+    # Band violation of shunt `k` at voltage `v`: positive above, negative below.
+    function violation(k, v)
+        ss = psys.switched_shunts[k]
+        v > ss.vhi && return v - ss.vhi
+        v < ss.vlo && return v - ss.vlo
+        return 0.0
+    end
+
+    exhausted = true
+    for it in 1:max_shunt_outer
+        moves = plan()
+        if isempty(moves)
+            exhausted = false
+            break
+        end
+        iters = it
+        sort!(moves; by = m -> -m[3])
+        n = length(moves)
+        while n > 0
+            ok, vm = screen(moves[1:n])
+            if ok
+                # A step that throws the regulated voltage past the opposite
+                # edge of the band by more than it was outside before makes the
+                # violation worse: the step is coarser than the band allows at
+                # this bus. Such shunts are locked where they are.
+                over = [m for m in moves[1:n]
+                        if (v = vm[psys.switched_shunts[m[1]].reg_bus];
+                            sign(violation(m[1], v)) == m[4] &&
+                            abs(violation(m[1], v)) > m[3])]
+                for m in over
+                    push!(locked, m[1])
+                end
+                if !isempty(over)
+                    verbose && @info "pflow: $(length(over)) switched shunt(s) locked: next step overshoots the band"
+                    moves = [m for m in moves if !(m in over)]
+                    n = min(n - length(over), length(moves))
+                    continue
+                end
+                attempt!(moves[1:n]) && break
+            end
+            if n == 1
+                k = popfirst!(moves)[1]
+                push!(locked, k)
+                @warn "pflow: the next step of the switched shunt at bus $(psys.buses[psys.switched_shunts[k].bus].i) leaves no power-flow solution; holding it"
+                n = length(moves)
+            else
+                n = cld(n, 2)
+            end
+        end
+        n == 0 && continue
+        changed = true
+        for (k, _, _, dir) in moves[1:n]
+            get!(first_dir, k, dir)
+            push!(moved, k)
+        end
+        verbose && @info "pflow switched-shunt iteration $it: $n of $(length(moves)) move(s), $(length(locked)) locked"
+    end
+
+    if exhausted
+        pending = length(plan())
+        pending > 0 && @warn "pflow switched-shunt loop hit max_shunt_outer=$max_shunt_outer with $pending shunt(s) still able to move"
+    end
+
+    if changed
+        psys.network.ybus = create_ybus_complex(psys)
+        psys.network.ybus_real = realify_ybus(psys.network.ybus)
+    end
+    npin = count(i -> orig_type[i] == 2 && psys.buses[i].type == 1, 1:nbus)
+    verbose && @info "pflow switched shunts: $(length(moved)) moved, $(length(locked)) locked, $iters iteration(s)"
     return npin
 end

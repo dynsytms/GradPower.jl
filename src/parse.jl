@@ -499,6 +499,46 @@ end
 
 _impcorr_x(cod::Int, ang::Float64, ratio::Float64) = abs(cod) == 3 ? ang : ratio
 
+# Ladders with more distinct totals than this fall back to ADJM = 0.
+const MAX_SWITCHED_SHUNT_STEPS = 10_000
+
+function _sequential_steps(blocks, baseMVA)
+    caps = Float64[]
+    reacs = Float64[]
+    for (n, b) in blocks
+        append!(b > 0 ? caps : reacs, fill(b / baseMVA, n))
+    end
+    return sort!(unique!([0.0; cumsum(caps); cumsum(reacs)]))
+end
+
+"""
+    switched_shunt_steps(blocks, adjm, baseMVA)
+
+Ascending ladder of total susceptances (pu on `baseMVA`) a switched shunt can
+reach. `blocks` holds `(steps, Mvar per step)` pairs. With `adjm = 0` blocks
+switch in input order and out in reverse order, capacitors and reactors
+separately, so the ladder is the cumulative sums of each kind joined at zero.
+With `adjm = 1` every subset sum over all steps is reachable.
+"""
+function switched_shunt_steps(blocks, adjm::Integer, baseMVA::Real)
+    adjm == 1 || return _sequential_steps(blocks, baseMVA)
+    totals = Dict{Int,Float64}(0 => 0.0)
+    for (n, b) in blocks
+        step = b / baseMVA
+        for _ in 1:n
+            for v in collect(values(totals))
+                t = v + step
+                get!(totals, round(Int, t * 1e9), t)
+            end
+            if length(totals) > MAX_SWITCHED_SHUNT_STEPS
+                @warn "Switched shunt has more than $MAX_SWITCHED_SHUNT_STEPS achievable admittances; using the sequential (ADJM = 0) ladder" maxlog=1
+                return _sequential_steps(blocks, baseMVA)
+            end
+        end
+    end
+    return sort!(collect(values(totals)))
+end
+
 function raw_to_grad(raw::PsystemRaw)
     # Initialize empty arrays
     buses = Bus[]
@@ -701,15 +741,28 @@ function raw_to_grad(raw::PsystemRaw)
         push!(shunts, Shunt(bus, shunt.name, shunt.gshunt/baseMVA, shunt.bshunt/baseMVA))
     end
 
+    switched_shunts = SwitchedShunt[]
     for sshunt in raw.switched_shunts
         if sshunt.status == 1
             bus = busmap[sshunt.busn]
             push!(shunts, Shunt(bus, "swsh", 0.0, sshunt.binit/baseMVA))
+            reg_bus = bus
+            if sshunt.swrem != 0
+                if haskey(busmap, sshunt.swrem)
+                    reg_bus = busmap[sshunt.swrem]
+                else
+                    @warn "Switched shunt at bus $(sshunt.busn) regulates unknown bus $(sshunt.swrem); using its own bus" maxlog=1
+                end
+            end
+            push!(switched_shunts, SwitchedShunt(length(shunts), bus, reg_bus, sshunt.modsw,
+                                                 sshunt.vswlo, sshunt.vswhi,
+                                                 switched_shunt_steps(sshunt.blocks, sshunt.adjm, raw.baseMVA)))
         end
     end
 
     # Construct the PowerSystem structure
     ps = PowerSystem(raw.baseMVA, buses, gens, loads, branches, shunts, busmap)
+    ps.switched_shunts = switched_shunts
     return ps
 end
 
