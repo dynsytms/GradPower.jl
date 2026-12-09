@@ -66,6 +66,24 @@ mutable struct Shunt
     bsh::Float64
 end
 
+"""
+    SwitchedShunt
+
+Voltage control of a switched shunt whose electrical admittance is the
+`Shunt` at `psys.shunts[shunt]`. `bus` and `reg_bus` are internal bus indices;
+`mode` is the PSS/E `MODSW`; `[vlo, vhi]` is the voltage band in pu. `steps`
+is the ascending ladder of achievable total susceptance, pu on the system base.
+"""
+struct SwitchedShunt
+    shunt::Int
+    bus::Int
+    reg_bus::Int
+    mode::Int
+    vlo::Float64
+    vhi::Float64
+    steps::Vector{Float64}
+end
+
 mutable struct Network
     adjacency::Vector{Vector{Int}}
     ybus::SparseMatrixCSC{ComplexF64,Int64}
@@ -293,10 +311,12 @@ mutable struct PowerSystem
     network::Union{Nothing,Network}
     dynamic::Union{Nothing,PowerSystemDynamics}
     profiler::TimerOutput
+    switched_shunts::Vector{SwitchedShunt}
 end
 
 function PowerSystem(baseMVA, buses, gens, loads, branches, shunts, busmap)
-    ps = PowerSystem(baseMVA, buses, gens, loads, branches, shunts, busmap, nothing, nothing, TimerOutput())
+    ps = PowerSystem(baseMVA, buses, gens, loads, branches, shunts, busmap, nothing, nothing, TimerOutput(),
+                     SwitchedShunt[])
     return ps
 end
 
