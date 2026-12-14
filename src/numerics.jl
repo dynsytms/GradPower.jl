@@ -2,11 +2,18 @@
 
 using LinearAlgebra
 
-"""Thrown by the integrators when a Newton solve does not converge within its iteration limit."""
+"""
+Thrown by the integrators when a Newton solve does not converge within its
+iteration limit. A batched GPU integrator also lists the `scenarios` (batch
+indices) whose own residual had not converged, so a caller can re-run the
+rest of the batch without them; empty when unknown.
+"""
 struct NewtonConvergenceError <: Exception
     t::Float64
     msg::String
+    scenarios::Vector{Int}
 end
+NewtonConvergenceError(t::Real, msg::AbstractString) = NewtonConvergenceError(Float64(t), String(msg), Int[])
 Base.showerror(io::IO, e::NewtonConvergenceError) =
     print(io, "NewtonConvergenceError at t = ", e.t, " s: ", e.msg)
 
