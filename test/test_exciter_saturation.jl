@@ -70,6 +70,21 @@ _sat_value(a, b, x) = b * max(x - a, 0.0)^2
         end
         @test_logs min_level=Logging.Warn GradPower.PowerSystemDynamics(
             joinpath(@__DIR__, "..", "examples", "2bus_ESDC1A.dyr"))
+
+        # Native exciters that store their raw points report through the device.
+        exac2 = joinpath(@__DIR__, "..", "examples", "ieee9bus_EXAC2.dyr")
+        @test_logs min_level=Logging.Warn GradPower.PowerSystemDynamics(exac2)
+        mktemp() do path, io
+            for line in eachline(exac2)
+                # descending E with ascending SE in the bus-1 record
+                write(io, replace(line, "3.6225 0.0004 4.83 0.0106" => "4.83 0.0004 3.6225 0.0106"), "\n")
+            end
+            close(io)
+            @test_logs (:warn, r"normalized in 1 \.dyr record.*EXAC2 bus 1 id 1"s) match_mode=:any GradPower.PowerSystemDynamics(path)
+            d = only(x.dtype for x in GradPower.PowerSystemDynamics(path).devices
+                     if x.dtype isa GradPower.EXAC2 && x.dtype.bus == 1)
+            @test (d.sat_a, d.sat_b) == _sat_coeffs(3.6225, 0.0004, 4.83, 0.0106)
+        end
     end
 
     @testset "saturation is nonnegative and nondecreasing" begin

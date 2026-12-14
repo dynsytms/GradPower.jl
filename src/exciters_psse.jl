@@ -1127,3 +1127,7 @@ function extract_init_params!(d::ESAC6A, sol_zero::AbstractArray, p::AbstractArr
     p[par_ptr + 26] = d.vref       # slot 27
     return nothing
 end
+
+# Native exciters keep their raw saturation points, so report from the device.
+sat_point_corrections(d::Union{IEEET1, EXPIC1, EXAC2, EXAC1, ESAC1A, ESAC6A}, ::Type, fields) =
+    _sat_point_corrections(Float64(d.E1), Float64(d.SE1), Float64(d.E2), Float64(d.SE2))

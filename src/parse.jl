@@ -734,7 +734,7 @@ function create_device_vector(devices;
                 from_data_fields(device_type, device; mech_input) :
                 from_data_fields(device_type, device)
             push!(parsed, (dev, String(device_type_name)))
-            swap, zero_se1 = sat_point_corrections(device_type, device)
+            swap, zero_se1 = sat_point_corrections(dev, device_type, device)
             if swap || zero_se1
                 push!(sat_corrected, (String(device_type_name), dev.bus, String(dev.id), swap, zero_se1))
             end

@@ -42,6 +42,7 @@ end
 
 # Per-model hook: which saturation normalizations a .dyr record triggers.
 sat_point_corrections(::Type, fields) = (false, false)
+sat_point_corrections(dev, T::Type, fields) = sat_point_corrections(T, fields)
 
 """
     _esdc1a_sat_coefficients(E1, SE1, E2, SE2) -> (sat_a, sat_b)
