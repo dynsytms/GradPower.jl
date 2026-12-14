@@ -1,0 +1,27 @@
+1 'GENROU'  1            7.729        0.047        0.859        0.068
+                4.31         0.01          1.9266       1.8442       0.3812
+                0.5469       0.2889       0.2443       0.115        0.627     /
+
+2   'GENROU'  1            12.8         0.05         3.9          0.05         
+                  0.56          0.001          1.98         1.81         0.208        
+                  0.3          0.15         0.1          0.1134       0.5345       /
+
+3   'GENROU'  1            12.8         0.05         3.9          0.05         
+                  5.6          0.01          1.98         1.81         0.208        
+                  0.3          0.15         0.1          0.1134       0.5345       /
+
+// EXAC2 records.  Field order after BUS 'EXAC2' ID (23 values):
+//   TR TB TC KA TA VAMAX VAMIN KB VRMAX VRMIN TE KL KH KF TF KC KD KE VLR
+//   E1 SE1 E2 SE2
+//
+// Bus 1: verbatim ACTIVSg2000 row (bus 1049): TR = 0 (floored), KC = 0.1,
+//        KD = 1.6, KF = 0.49. Has the IEEEST below attached (v_s input).
+1 'EXAC2' 1  0 1 1 1000 0.05 100 -100 1 27.2628 -27.2628 1.3 4 0 0.49 1 0.1 1.6 1 14 3.6225 0.0004 4.83 0.0106 /
+// Bus 2: ACTIVSg2000 row (bus 1079, TR = 0.05, negative saturation knee so
+//        saturation is active) with TB/TC changed to 0.5/1.5 (non-unity
+//        lead-lag) and KH changed to 0.05 to exercise the KH·VFE feedback.
+2 'EXAC2' 1  0.05 0.5 1.5 1000 0.05 11.153 -11.153 1 25.8638 -25.8638 0.55 4 0.05 0.49 1 0 0 1 10 3.2649 1.0907 4.3532 1.1359 /
+// Bus 3: verbatim ACTIVSg2000 row (bus 7400): TR = 0, negative knee, KD = 0.8.
+3 'EXAC2' 1  0 1 1 1000 0.05 100 -100 1 23.1181 -23.118099 1.3 4 0 0.49 1 0.1 0.8 1 14 3.4725 0.9028 4.6301 0.9419 /
+// IEEEST PSS on machine 1 (verbatim ACTIVSg2000 row, bus 1048).
+1 'IEEEST'  1  1  0  1.013  0.013  0  0  1.013  0.113  0  0.02  0  0  1.65  1.65  3  0.1  -0.1  0  0  /
