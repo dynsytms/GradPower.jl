@@ -388,7 +388,10 @@ end
 
 function set_dynamics!(ps::PowerSystem, psd::PowerSystemDynamics;
                         add_loads::Bool=true,
-                        add_static_gen_stubs::Bool=true)
+                        add_static_gen_stubs::Bool=true,
+                        static_gen_mode::Symbol=:pv)
+    static_gen_mode in (:pv, :pq, :load) ||
+        error("static_gen_mode must be :pv, :pq or :load, got :$static_gen_mode")
 
     # number of dynamic devices of generator type.
     num_gen_devices = 0
@@ -436,17 +439,35 @@ function set_dynamics!(ps::PowerSystem, psd::PowerSystemDynamics;
     # For every active static gen not covered by a dynamic machine model,
     # inject a StaticGenerator (constant pinj + PV/SLACK voltage regulation).
     # Aggregate one StaticGenerator per bus across all unmatched gens on that bus.
+    # Units without a dynamic model, by `static_gen_mode`:
+    #   :pv   StaticGenerator stubs; on PV buses they regulate |V| with
+    #         unlimited Q (an ideal voltage source through a fault) unless the
+    #         power flow pinned the bus at a reactive limit.
+    #   :pq   stubs hold their power-flow P and Q (constant power).
+    #   :load each unit is netted as a NEGATIVE constant-admittance ZIPLoad
+    #         carrying its power-flow P and Q (set in initialize_dynamics!).
+    # On ACTIVSg2000 :pv makes close-in faults unsolvable (singular Jacobian)
+    # and :pq leaves the published operating point small-signal unstable;
+    # :load is the benign netting convention. Slack buses always keep a
+    # StaticGenerator, which provides the angle reference.
+    netted = Int64[]
     if add_static_gen_stubs && length(matched_gens) != length(ps.gens)
         matched_set = Set(matched_gens)
         by_bus = Dict{Int64,Vector{Int64}}()
         for (i, gen) in enumerate(ps.gens)
             i in matched_set && continue
+            if static_gen_mode === :load && ps.buses[gen.bus].type != 3
+                push!(netted, Int64(i))
+                continue
+            end
             push!(get!(by_bus, gen.bus, Int64[]), Int64(i))
         end
         n_aggregated = sum(length, values(by_bus); init=0)
         @info "Adding $(length(by_bus)) StaticGenerator(s) aggregating $(n_aggregated) static gen(s) without a dynamic machine model."
         for (bus_internal, gen_idxs) in by_bus
             bt = Int64(ps.buses[bus_internal].type)
+            # :pq: PV stubs become constant-P/Q (bus type 1); slack stays slack.
+            static_gen_mode === :pq && bt == 2 && (bt = 1)
             # vset: take from any of the aggregated gens' static voltage setpoint
             # (already stored on ps.buses[bus].v0m by raw_to_grad's PV/SLACK
             # write-back). All gens on a bus share that bus's setpoint.
@@ -464,6 +485,17 @@ function set_dynamics!(ps::PowerSystem, psd::PowerSystemDynamics;
             dmap.gen[slot] = gen_idxs[1]
             add_device!(psd, sg)
         end
+        for gi in netted
+            gen = ps.gens[gi]
+            slot = psd.num_devices + 1
+            dmap.bus[slot] = gen.bus
+            dmap.gen[slot] = gi      # marks a netted generator (pinj/qinj refreshed at init)
+            # alpha = 1: pure constant admittance
+            add_device!(psd, ZIPLoad(gen.bus, "gen:" * gen.id, -gen.psch, gen.qsch,
+                                     1.0, 0.0, 0.0, 1.0, ps.buses[gen.bus].v0m, 0.0, 0.0))
+        end
+        isempty(netted) ||
+            @info "Netted $(length(netted)) generator(s) without a dynamic model as negative constant-admittance loads."
     end
 
     # by default, add static loads to the dynamic system as ZIP loads.

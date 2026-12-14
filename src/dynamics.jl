@@ -150,6 +150,14 @@ function initialize_dynamics!(dp::DynamicProblem, ps::PowerSystem)
     # Initialize ZIPLoad devices with power-flow voltage magnitudes.
     for (i, device) in enumerate(ps.dynamic.devices)
         if device.dtype isa ZIPLoad
+            # A netted generator (static_gen_mode = :load) carries its
+            # power-flow output, which is only known after runpf!: a load
+            # consuming -P, with the q sign convention of Load.qd (= -Q).
+            g = ps.dynamic.map.gen[i]
+            if g > 0
+                device.dtype.pinj = -ps.gens[g].psch
+                device.dtype.qinj = ps.gens[g].qsch
+            end
             device.dtype.v0mag = ps.buses[ps.dynamic.map.bus[i]].v0m
             yload = (device.dtype.pinj + 1im*device.dtype.qinj)/(device.dtype.v0mag^2.0)
             device.dtype.yreal = real(yload)

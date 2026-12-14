@@ -72,19 +72,32 @@ end
 # ============================
 
 """
-    from_psse(raw_data_file::String, dyr_file::String)
+    from_psse(raw_file::String, dyr_file; kwargs...)
+    from_psse(raw::PsystemRaw, dyr_file; kwargs...)
 
-Reads a PSSE raw file and a PSSE dyr file and constructs a PowerSystem
+Reads a PSSE raw file (or an already-parsed `PsystemRaw`) and a PSSE dyr file
+and constructs a PowerSystem.
 
 `mech_input` selects how GENROU/GENSAL machines turn the mechanical input into
 torque: `:torque` (default) or `:power` (PSS/E form, divided by
 speed).
+
+`static_gen_mode` (`:pv` default, `:pq` or `:load`) is passed to
+`set_dynamics!` and selects how active generators without a dyr machine record
+are represented (see `set_dynamics!`).
 """
-function from_psse(raw_file::String, dyr_file::Union{String, Nothing};
+function from_psse(raw_file::String, dyr_file::Union{String, Nothing}; kwargs...)
+    return from_psse(read_psse_raw(raw_file), dyr_file; kwargs...)
+end
+
+# Build from an already-parsed (and possibly modified) raw case. Operating-point
+# sweeps edit loads/dispatch on the `PsystemRaw` before this call, so the
+# ZIP loads and machine models are created from the modified values.
+function from_psse(raw::PsystemRaw, dyr_file::Union{String, Nothing};
                     add_static_gen_stubs::Bool=true,
                     surrogates::Bool=false,
-                    mech_input::Symbol=:torque)
-    raw = read_psse_raw(raw_file)
+                    mech_input::Symbol=:torque,
+                    static_gen_mode::Symbol=:pv)
     sys = raw_to_grad(raw)
     if dyr_file !== nothing
         # Drop GENROU/GENSAL dynamic rows whose (bus, id) doesn't
@@ -97,7 +110,8 @@ function from_psse(raw_file::String, dyr_file::Union{String, Nothing};
         end
         psd = PowerSystemDynamics(dyr_file; active_gen_keys=active, surrogates=surrogates,
                                   mech_input=mech_input)
-        set_dynamics!(sys, psd; add_static_gen_stubs=add_static_gen_stubs)
+        set_dynamics!(sys, psd; add_static_gen_stubs=add_static_gen_stubs,
+                      static_gen_mode=static_gen_mode)
     end
     return sys
 end
@@ -668,6 +682,7 @@ function raw_to_grad(raw::PsystemRaw)
         push!(buses_with_active_gen, busmap[gen.busn])
     end
 
+    n_remote = 0
     for gen in raw.gens
         gen.status == 1 || continue
         bus = busmap[gen.busn]
@@ -675,11 +690,22 @@ function raw_to_grad(raw::PsystemRaw)
                         gen.qt/baseMVA, gen.qb/baseMVA))
         # PV/SLACK buses: voltage setpoint comes from the generator's vs field,
         # not the bus's flat-start magnitude.
+        # A unit regulating a REMOTE bus (IREG != 0, != its own bus) has a vs
+        # meant for that bus; the power flow only regulates terminals, so such
+        # a unit keeps its terminal at the solved magnitude stored in the bus
+        # record instead (exact for the published operating point). Using vs
+        # at the terminal moved 1125 ACTIVSg70k terminals by up to 0.08 pu and
+        # shifted ~300 MW of losses onto the slack.
         bt = buses[bus].type
         if bt == 2 || bt == 3
-            buses[bus].v0m = gen.vs
+            if gen.ireg != 0 && gen.ireg != gen.busn
+                n_remote += 1
+            else
+                buses[bus].v0m = gen.vs
+            end
         end
     end
+    n_remote > 0 && @info "$n_remote generator(s) regulate a remote bus: their terminal keeps the bus record's voltage magnitude as setpoint."
 
     # Downgrade PV (type=2) buses to PQ (type=1) when no active gen remains.
     # SLACK (type=3) stays as-is by convention.
