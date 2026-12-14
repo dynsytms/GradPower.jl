@@ -1,0 +1,26 @@
+1 'GENROU'  1            7.729        0.047        0.859        0.068
+                4.31         0.0          1.9266       1.8442       0.3812
+                0.5469       0.2889       0.2443       0.115        0.627     /
+
+2   'GENROU'  1            12.8         0.05         3.9          0.05
+                  5.6          0.0          1.98         1.81         0.208
+                  0.3          0.15         0.1          0.1134       0.5345       /
+
+3   'GENROU'  1            12.8         0.05         3.9          0.05
+                  5.6          0.0          1.98         1.81         0.208
+                  0.3          0.15         0.1          0.1134       0.5345       /
+1 'SEXS' 1 0.1 10 100 0.05 -999 999 /
+2 'SEXS' 1 0.1 10 100 0.05 -999 999 /
+3 'SEXS' 1 0.1 10 100 0.05 -999 999 /
+// IEEEST output-limit exercise case (see the OUTPUT LIMIT note in
+// src/stabilizers.jl). Field order after BUS 'IEEEST' ID:
+//   ICS IB A1 A2 A3 A4 A5 A6 T1 T2 T3 T4 T5 T6 KS LSMAX LSMIN VCU VCL
+// Bus 1: ACTIVSg2000's aggressive row (T1 = 10, T2 = 0.02 lead; A3 = A4 = 0)
+//        with KS raised to 30 and tight symmetric +/-0.05 limits, so the PSS
+//        saturates hard during a fault.
+1 'IEEEST'  1  1  0  1.013  0.013  0  0  1.013  0.113  10  0.02  0  0  1.65  1.65  30  0.05  -0.05  0  0  /
+// Bus 2: general coefficients (all nonzero) and ASYMMETRIC limits
+//        (+0.08 / -0.04), which exercises the atanh(c/h) offset.
+2 'IEEEST'  1  1  0  0.5  0.02  0.1  0.005  0.3  0.01  0.4  0.05  0.2  0.03  2.0  2.0  40  0.08  -0.04  0  0  /
+// Bus 3: LSMAX = LSMIN = 0 = "no limit" in PSS/E (degenerate path).
+3 'IEEEST'  1  1  0  1.013  0.013  0  0  1.013  0.113  0  0.02  0  0  1.65  1.65  3  0  0  0  0  /

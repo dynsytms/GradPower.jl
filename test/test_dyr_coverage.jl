@@ -5,7 +5,10 @@ const COVERAGE_DATA = joinpath(@__DIR__, "..", "uqgrid", "data")
 
 @testset "DYR capability coverage" begin
     @test GradPower.native_dyr_models() == Set(["GENROU", "GENSAL", "IEESGO", "TGOV1",
-                                                "SEXS", "ESDC1A", "IEEEST"])
+                                                "SEXS", "ESDC1A", "IEEEST",
+                                                # governors and exciters ACTIVSg2000 uses
+                                                "IEEEG1", "GGOV1", "HYGOV", "ESST4B", "IEEET1",
+                                                "EXPIC1", "EXAC1", "EXAC2", "ESAC1A", "ESAC6A", "SCRX"])
 
     raw_source = read(joinpath(@__DIR__, "testdata", "2bus.raw"), String)
     inactive_gen = "     2,'2 ', 0, 0, 100, -100, 1, 0, 100, 0, 1, 0, 0, 1, 0, 100, 0, 1, 1, 1.0\n"
@@ -17,7 +20,7 @@ const COVERAGE_DATA = joinpath(@__DIR__, "..", "uqgrid", "data")
         mktemp() do dyr_path, io
             write(io, "1 'GENROU' 1 0 /\n")       # active native machine
             write(io, "1 'GENSAL' 1 0 /\n")       # duplicate machine family
-            write(io, "1 'GGOV1' 1 0 /\n")        # unsupported by default
+            write(io, "1 'GAST' 1 0 /\n")         # unsupported by default
             write(io, "1 'TGOV1' 1 0 /\n")        # duplicate governor family
             write(io, "2 'SEXS' 2 0 /\n")         # inactive static generator
             write(io, "99999 'SEXS' 1 0 /\n")     # unmatched
@@ -36,7 +39,7 @@ const COVERAGE_DATA = joinpath(@__DIR__, "..", "uqgrid", "data")
             @test native_coverage(report) == 0.25
             @test (1, "1") ∉ report.active_generators_without_machine
 
-            redirected = analyze_dyr_coverage(raw_path, dyr_path; redirects=Dict("GGOV1" => "TGOV1"))
+            redirected = analyze_dyr_coverage(raw_path, dyr_path; redirects=Dict("GAST" => "TGOV1"))
             @test redirected.records[3].status == :redirected
             @test redirected.records[3].effective_model == "TGOV1"
 

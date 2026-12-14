@@ -70,11 +70,10 @@ _ql_violations(ps; tol=1e-6) =
         end
     end
 
-    @testset "co-located generators: equal share unless a limit binds" begin
-        # Two units at one PV bus. With no binding limit the split must stay
-        # exactly even (the historical behaviour); when one unit's ceiling
-        # binds it takes its ceiling and the other absorbs the remainder, and
-        # the bus total is preserved either way.
+    @testset "co-located generators: same fraction of each unit's reactive range" begin
+        # Units at one PV bus share the bus total in proportion to their
+        # reactive ranges (MATPOWER's rule): every unit sits at the same
+        # fraction of its own range, and the bus total is preserved.
         ps = _ql_system("IEEE39.raw", "IEEE39_gov.dyr")
         GradPower.runpf!(ps; enforce_q_limits=true)
         by_bus = Dict{Int,Vector{Int}}()
@@ -83,14 +82,18 @@ _ql_violations(ps; tol=1e-6) =
         end
         for (bus, gidx) in by_bus
             length(gidx) > 1 || continue
-            qtot = sum(ps.gens[g].qsch for g in gidx)
-            binding = any(g -> ps.gens[g].qsch ≈ ps.gens[g].qmax ||
-                               ps.gens[g].qsch ≈ ps.gens[g].qmin, gidx)
-            if !binding
-                for g in gidx
-                    @test ps.gens[g].qsch ≈ qtot / length(gidx)
-                end
-            end
+            frac = [(ps.gens[g].qsch - ps.gens[g].qmin) / (ps.gens[g].qmax - ps.gens[g].qmin) for g in gidx]
+            @test all(f -> f ≈ frac[1], frac)
         end
+        # The rule itself, on a bus with a small unit next to a large one.
+        ps2 = deepcopy(ps)
+        g1, g2 = ps2.gens[1], ps2.gens[2]
+        g1.qmin, g1.qmax, g2.qmin, g2.qmax = -0.01, 0.035, -0.2, 0.57
+        GradPower._distribute_q!(ps2, [1, 2], 0.3, true)
+        @test g1.qsch + g2.qsch ≈ 0.3
+        @test (g1.qsch - g1.qmin) / 0.045 ≈ (g2.qsch - g2.qmin) / 0.77
+        @test g1.qmin <= g1.qsch <= g1.qmax
+        GradPower._distribute_q!(ps2, [1, 2], 0.3, false)
+        @test g1.qsch == g2.qsch == 0.15
     end
 end

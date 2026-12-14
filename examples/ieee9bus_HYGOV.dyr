@@ -1,0 +1,22 @@
+1 'GENROU'  1            7.729        0.047        0.859        0.068
+                4.31         0.0          1.9266       1.8442       0.3812
+                0.5469       0.2889       0.2443       0.115        0.627     /
+
+2   'GENROU'  1            12.8         0.05         3.9          0.05
+                  5.6          0.0          1.98         1.81         0.208
+                  0.3          0.15         0.1          0.1134       0.5345       /
+
+3   'GENROU'  1            12.8         0.05         3.9          0.05
+                  5.6          0.0          1.98         1.81         0.208
+                  0.3          0.15         0.1          0.1134       0.5345       /
+
+// HYGOV records.  CON order after (bus,'HYGOV',id):
+//   R r Tr Tf Tg VELM GMAX GMIN TW At Dturb qNL
+//
+// Machine 1: verbatim ACTIVSg2000 row (bus 3105).
+1 'HYGOV' 1  0.05  0.626858  5.91909  0.05  0.5  0.167  1  0  1.2091  1.2  0.5  0.0791  /
+// Machine 2: ACTIVSg2000 bus 5089 row (Dturb = 1) with Tf = 0 — exercises
+// the HYGOV_TMIN flooring path in fill_pvec! / the table builder.
+2 'HYGOV' 1  0.07  0.428303  3.99335  0     0.4  0.167  1  0  0.7816  1.2  1    0.0743  /
+// Machine 3: ACTIVSg2000 bus 6215 row (longest water column TW = 1.95).
+3 'HYGOV' 1  0.05  0.553182  8.82553  0.05  0.33  0.07  1  0  1.9505  1.25  1  0.0764  /

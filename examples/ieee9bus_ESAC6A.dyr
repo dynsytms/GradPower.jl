@@ -1,0 +1,26 @@
+1 'GENROU'  1            7.729        0.047        0.859        0.068
+                4.31         0.01          1.9266       1.8442       0.3812
+                0.5469       0.2889       0.2443       0.115        0.627     /
+
+2   'GENROU'  1            12.8         0.05         3.9          0.05         
+                  0.56          0.001          1.98         1.81         0.208        
+                  0.3          0.15         0.1          0.1134       0.5345       /
+
+3   'GENROU'  1            12.8         0.05         3.9          0.05         
+                  5.6          0.01          1.98         1.81         0.208        
+                  0.3          0.15         0.1          0.1134       0.5345       /
+
+// ESAC6A records.  Field order after BUS 'ESAC6A' ID (23 values):
+//   TR KA TA TK TB TC VAMAX VAMIN VRMAX VRMIN TE VFELIM KH VHMAX TH TJ KC KD KE
+//   E1 SE1 E2 SE2
+//
+// Bus 1: verbatim ACTIVSg2000 row (bus 2056): TR = 0 (floored), KC = KD = 0.
+//        Has the IEEEST below attached (v_s input).
+1 'ESAC6A' 1  0 575.606 17.4788 3 0.1399 0.9 9.08 -9.08 9.08 -9.08 1 100 0 10 0 0 0 0 1 5.0009 0.1209 6.6679 0.806 /
+// Bus 2: verbatim ACTIVSg2000 row (bus 4030): TR = 0.05, KC = 0.225 and the
+//        suspicious KD = 22.5.
+2 'ESAC6A' 1  0.05 447.905 23.7312 3 0.2092 0.9 9.08 -9.08 9.08 -9.08 0.5 0 0 1 1 0.25 0.225 22.5 1 5.678 0.0277 7.5707 0.1846 /
+// Bus 3: verbatim ACTIVSg2000 row (bus 7334).
+3 'ESAC6A' 1  0.05 584.999 21.2967 5 0.23 0.9 9.08 -9.08 9.08 -9.08 1 0 0 100 0 0 0 0 1 4.603 0.0156 6.1373 0.1037 /
+// IEEEST PSS on machine 1 (verbatim ACTIVSg2000 row, bus 1048).
+1 'IEEEST'  1  1  0  1.013  0.013  0  0  1.013  0.113  0  0.02  0  0  1.65  1.65  3  0.1  -0.1  0  0  /

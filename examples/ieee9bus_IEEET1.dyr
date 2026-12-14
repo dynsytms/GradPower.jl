@@ -1,0 +1,27 @@
+1 'GENROU'  1            7.729        0.047        0.859        0.068
+                4.31         0.01          1.9266       1.8442       0.3812
+                0.5469       0.2889       0.2443       0.115        0.627     /
+
+2   'GENROU'  1            12.8         0.05         3.9          0.05         
+                  0.56          0.001          1.98         1.81         0.208        
+                  0.3          0.15         0.1          0.1134       0.5345       /
+
+3   'GENROU'  1            12.8         0.05         3.9          0.05         
+                  5.6          0.01          1.98         1.81         0.208        
+                  0.3          0.15         0.1          0.1134       0.5345       /
+
+// IEEET1 records.  Field order after BUS 'IEEET1' ID (14 values):
+//   TR KA TA VRMAX VRMIN KE TE KF TF SWITCH E1 SE1 E2 SE2
+//
+// Bus 1: verbatim ACTIVSg2000 row (bus 4045): TR = 0 (floored at IEEET1_TMIN)
+//        and KE = 0 (PSS/E rule: effective KE computed so VR(0) = 0).
+//        Has the IEEEST below attached, exercising the v_s input.
+1 'IEEET1'  1   0     25   0.2   1  -1   0    0.646  0.103  1     0  2.9479 0.0822 3.9306 0.3766 /
+// Bus 2: ACTIVSg2000 row (bus 6078) with KE changed to 1.0 to exercise the
+//        nonzero-KE path; nonzero TR; saturation active at its e_fd0.
+2 'IEEET1'  1   0.06  400  0.05  1  -1   1.0  0.2094 0.1031 1     0  1.8404 0.1778 2.4539 0.4475 /
+// Bus 3: verbatim ACTIVSg2000 row (bus 4092): TR = 0, KE = 0, KA = 400.
+3 'IEEET1'  1   0     400  0.05  1  -1   0    0.3509 0.08   0.35  0  1.7515 0.0526 2.3353 0.307  /
+// IEEEST PSS on machine 1 (verbatim ACTIVSg2000 row, bus 1048). Its v_s is
+// routed into the IEEET1 regulator input (always on for IEEET1).
+1 'IEEEST'  1  1  0  1.013  0.013  0  0  1.013  0.113  0  0.02  0  0  1.65  1.65  3  0.1  -0.1  0  0  /

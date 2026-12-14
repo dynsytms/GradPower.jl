@@ -42,6 +42,43 @@ let
 end
 
 let
+    g = IEEEG1(1, "1", 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+               0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    d, a, c, p = _sizes_of(g)
+    register_contract!(DeviceContract(
+        :ieeeg1, IEEEG1, :governor,
+        d, a, c, p,
+        :ieeeg1_residual_batch!, :ieeeg1_jacobian_batch!,
+        nothing,
+        :genrou,
+    ))
+end
+
+let
+    g = GGOV1(1, "1", fill(0.0, 35)...)
+    d, a, c, p = _sizes_of(g)
+    register_contract!(DeviceContract(
+        :ggov1, GGOV1, :governor,
+        d, a, c, p,
+        :ggov1_residual_batch!, :ggov1_jacobian_batch!,
+        nothing,
+        :genrou,
+    ))
+end
+
+let
+    g = HYGOV(1, "1", fill(0.0, 12)...)
+    d, a, c, p = _sizes_of(g)
+    register_contract!(DeviceContract(
+        :hygov, HYGOV, :governor,
+        d, a, c, p,
+        :hygov_residual_batch!, :hygov_jacobian_batch!,
+        nothing,
+        :genrou,
+    ))
+end
+
+let
     g = SEXS(1, "1", 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     d, a, c, p = _sizes_of(g)
     register_contract!(DeviceContract(
@@ -60,6 +97,19 @@ let
         :esdc1a, ESDC1A, :exciter,
         d, a, c, p,
         :esdc1a_residual_batch!, :esdc1a_jacobian_batch!,
+        nothing,
+        :genrou,
+    ))
+end
+
+let
+    g = ESST4B(1, "1", 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+               0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    d, a, c, p = _sizes_of(g)
+    register_contract!(DeviceContract(
+        :esst4b, ESST4B, :exciter,
+        d, a, c, p,
+        :esst4b_residual_batch!, :esst4b_jacobian_batch!,
         nothing,
         :genrou,
     ))
@@ -107,3 +157,20 @@ end
 # as an alias so registry consumers can resolve :gensal -> the Genrou
 # kernel/contract without a duplicated entry.
 register_alias!(:gensal, :genrou)
+
+# AbstractStdExciter models (src/exciters_psse.jl).
+let
+    for (name, T, nraw) in ((:ieeet1, IEEET1, 14), (:expic1, EXPIC1, 24), (:exac2, EXAC2, 23),
+                            (:exac1, EXAC1, 17), (:esac1a, ESAC1A, 19), (:scrx, SCRX, 8),
+                            (:esac6a, ESAC6A, 23))
+        g = T(1, "1", fill(0.0, nraw)...)
+        d, a, c, p = _sizes_of(g)
+        register_contract!(DeviceContract(
+            name, T, :exciter,
+            d, a, c, p,
+            Symbol(name, :_residual_batch!), Symbol(name, :_jacobian_batch!),
+            nothing,
+            :genrou,
+        ))
+    end
+end

@@ -1,0 +1,25 @@
+1 'GENROU'  1            7.729        0.047        0.859        0.068
+                4.31         0.01          1.9266       1.8442       0.3812
+                0.5469       0.2889       0.2443       0.115        0.627     /
+
+2   'GENROU'  1            12.8         0.05         3.9          0.05         
+                  0.56          0.001          1.98         1.81         0.208        
+                  0.3          0.15         0.1          0.1134       0.5345       /
+
+3   'GENROU'  1            12.8         0.05         3.9          0.05         
+                  5.6          0.01          1.98         1.81         0.208        
+                  0.3          0.15         0.1          0.1134       0.5345       /
+
+// SCRX records.  Field order after BUS 'SCRX' ID (8 values):
+//   TA/TB TB K TE EMIN EMAX CSWITCH rc/rfd
+//
+// Bus 1: verbatim ACTIVSg2000 row (bus 3105): TE = 0 (floored), bus-fed
+//        (CSWITCH = 0). Has the IEEEST below attached (v_s input).
+1 'SCRX' 1  0.1 10.01 100 0 -4 5 0 0 /
+// Bus 2: general path, not in ACTIVSg2000: nonzero TE, solid-fed
+//        (CSWITCH = 1), different lead-lag.
+2 'SCRX' 1  0.2 5.0 50 0.05 -4 5 1 0 /
+// Bus 3: verbatim ACTIVSg2000 row (bus 6082).
+3 'SCRX' 1  0.1 10.01 100 0 -4 5 0 0 /
+// IEEEST PSS on machine 1 (verbatim ACTIVSg2000 row, bus 1048).
+1 'IEEEST'  1  1  0  1.013  0.013  0  0  1.013  0.113  0  0.02  0  0  1.65  1.65  3  0.1  -0.1  0  0  /

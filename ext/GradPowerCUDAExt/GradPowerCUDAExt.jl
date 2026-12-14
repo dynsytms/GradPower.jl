@@ -193,6 +193,75 @@ function GpuTGOV1Arrays(t::GradPower.TGOV1Table)
                     CuMatrix(t.jac_pos))
 end
 
+# GGOV1 — governor (PID) path only (load/accel limiters and the
+# low-value select are not modelled; see src/governors.jl). Same SoA
+# shape as TGOV1: the residual needs diff/alg/par pointers plus w_idx,
+# the Jacobian is state-independent and needs only par_ptr + jac_pos.
+struct GpuGGOV1Arrays
+    n::Int
+    diff_ptr::CuVector{Int32}
+    alg_ptr::CuVector{Int32}
+    par_ptr::CuVector{Int32}
+    w_idx::CuVector{Int32}
+    online::CuVector{Bool}
+    jac_pos::CuMatrix{Int32}
+end
+
+function GpuGGOV1Arrays(t::GradPower.GGOV1Table)
+    t.n == 0 && return GpuGGOV1Arrays(0, CuVector{Int32}(undef,0),
+        CuVector{Int32}(undef,0), CuVector{Int32}(undef,0),
+        CuVector{Int32}(undef,0), CuVector{Bool}(undef,0),
+        CuMatrix{Int32}(undef,0,0))
+    GpuGGOV1Arrays(t.n, CuVector(t.diff_ptr), CuVector(t.alg_ptr),
+                    CuVector(t.par_ptr), CuVector(t.w_idx), CuVector(t.online),
+                    CuMatrix(t.jac_pos))
+end
+
+# IEEEG1 — same SoA shape as TGOV1/GGOV1 (linear model: the Jacobian is
+# state-independent and needs only par_ptr + jac_pos). UNTESTED on a GPU.
+struct GpuIEEEG1Arrays
+    n::Int
+    diff_ptr::CuVector{Int32}
+    alg_ptr::CuVector{Int32}
+    par_ptr::CuVector{Int32}
+    w_idx::CuVector{Int32}
+    online::CuVector{Bool}
+    jac_pos::CuMatrix{Int32}
+end
+
+function GpuIEEEG1Arrays(t::GradPower.IEEEG1Table)
+    t.n == 0 && return GpuIEEEG1Arrays(0, CuVector{Int32}(undef,0),
+        CuVector{Int32}(undef,0), CuVector{Int32}(undef,0),
+        CuVector{Int32}(undef,0), CuVector{Bool}(undef,0),
+        CuMatrix{Int32}(undef,0,0))
+    GpuIEEEG1Arrays(t.n, CuVector(t.diff_ptr), CuVector(t.alg_ptr),
+                     CuVector(t.par_ptr), CuVector(t.w_idx), CuVector(t.online),
+                     CuMatrix(t.jac_pos))
+end
+
+# HYGOV — hydro governor. Same arrays as GGOV1, but the model is
+# NONLINEAR (head/flow), so its Jacobian kernel also reads z and needs
+# diff/alg pointers and w_idx. UNTESTED on a GPU.
+struct GpuHYGOVArrays
+    n::Int
+    diff_ptr::CuVector{Int32}
+    alg_ptr::CuVector{Int32}
+    par_ptr::CuVector{Int32}
+    w_idx::CuVector{Int32}
+    online::CuVector{Bool}
+    jac_pos::CuMatrix{Int32}
+end
+
+function GpuHYGOVArrays(t::GradPower.HYGOVTable)
+    t.n == 0 && return GpuHYGOVArrays(0, CuVector{Int32}(undef,0),
+        CuVector{Int32}(undef,0), CuVector{Int32}(undef,0),
+        CuVector{Int32}(undef,0), CuVector{Bool}(undef,0),
+        CuMatrix{Int32}(undef,0,0))
+    GpuHYGOVArrays(t.n, CuVector(t.diff_ptr), CuVector(t.alg_ptr),
+                    CuVector(t.par_ptr), CuVector(t.w_idx), CuVector(t.online),
+                    CuMatrix(t.jac_pos))
+end
+
 struct GpuSEXSArrays
     n::Int
     diff_ptr::CuVector{Int32}
@@ -231,6 +300,49 @@ function GpuESDC1AArrays(t::GradPower.ESDC1ATable)
     GpuESDC1AArrays(t.n, CuVector(t.diff_ptr), CuVector(t.par_ptr),
                      CuVector(t.vr_idx), CuVector(t.vs_idx), CuVector(t.online),
                      CuMatrix(t.jac_pos))
+end
+
+struct GpuESST4BArrays
+    n::Int
+    diff_ptr::CuVector{Int32}
+    par_ptr::CuVector{Int32}
+    vr_idx::CuVector{Int32}
+    vs_idx::CuVector{Int32}
+    online::CuVector{Bool}
+    jac_pos::CuMatrix{Int32}
+end
+
+function GpuESST4BArrays(t::GradPower.ESST4BTable)
+    t.n == 0 && return GpuESST4BArrays(0, CuVector{Int32}(undef,0),
+        CuVector{Int32}(undef,0), CuVector{Int32}(undef,0),
+        CuVector{Int32}(undef,0), CuVector{Bool}(undef,0),
+        CuMatrix{Int32}(undef,0,0))
+    GpuESST4BArrays(t.n, CuVector(t.diff_ptr), CuVector(t.par_ptr),
+                     CuVector(t.vr_idx), CuVector(t.vs_idx), CuVector(t.online),
+                     CuMatrix(t.jac_pos))
+end
+
+# One GPU array bundle type for every AbstractStdExciter model (IEEET1, ...):
+# their tables (GradPower.StdExcTable{M}) share one shape, same as ESST4B's.
+# UNTESTED on hardware (written by mirroring GpuESST4BArrays).
+struct GpuStdExcArrays
+    n::Int
+    diff_ptr::CuVector{Int32}
+    par_ptr::CuVector{Int32}
+    vr_idx::CuVector{Int32}
+    vs_idx::CuVector{Int32}
+    online::CuVector{Bool}
+    jac_pos::CuMatrix{Int32}
+end
+
+function GpuStdExcArrays(t::GradPower.StdExcTable)
+    t.n == 0 && return GpuStdExcArrays(0, CuVector{Int32}(undef,0),
+        CuVector{Int32}(undef,0), CuVector{Int32}(undef,0),
+        CuVector{Int32}(undef,0), CuVector{Bool}(undef,0),
+        CuMatrix{Int32}(undef,0,0))
+    GpuStdExcArrays(t.n, CuVector(t.diff_ptr), CuVector(t.par_ptr),
+                    CuVector(t.vr_idx), CuVector(t.vs_idx), CuVector(t.online),
+                    CuMatrix(t.jac_pos))
 end
 
 struct GpuIEEESTArrays
@@ -376,6 +488,28 @@ end
 # -----------------------------------------------------------------------
 
 """
+    GpuScenarioFaults
+
+One resistive bus fault per scenario of a `GpuBatchedLayout`, set by
+[`set_scenario_faults!`](@ref). Device arrays (length M) feed the per-scenario
+event kernels; host arrays hold the timing and the current status. A scenario
+with `ton = Inf` has no fault (its device entries are placeholders, never
+active).
+"""
+struct GpuScenarioFaults
+    bus::CuVector{Int}            # internal fault bus per scenario
+    rfault::CuVector{Float64}
+    active::CuVector{Bool}        # current status (uploaded at event steps)
+    jac_vr_pos::CuVector{Int32}   # J_nzval column of the (vr, vr) bus diagonal
+    jac_vi_pos::CuVector{Int32}   # J_nzval column of the (vi, vi) bus diagonal
+    bus_host::Vector{Int}
+    rfault_host::Vector{Float64}
+    ton::Vector{Float64}
+    toff::Vector{Float64}
+    active_host::Vector{Bool}
+end
+
+"""
     GpuBatchedLayout
 
 GPU-resident version of BatchedLayout. All 2D arrays are CuMatrix,
@@ -427,7 +561,14 @@ struct GpuBatchedLayout
     gpu_tgov1::GpuTGOV1Arrays
     gpu_sexs::GpuSEXSArrays
     gpu_esdc1a::GpuESDC1AArrays
+    gpu_esst4b::GpuESST4BArrays
     gpu_ieeest::GpuIEEESTArrays
+    gpu_ggov1::GpuGGOV1Arrays
+    gpu_ieeeg1::GpuIEEEG1Arrays
+    gpu_hygov::GpuHYGOVArrays
+    # AbstractStdExciter models: NamedTuple of GpuStdExcArrays keyed by
+    # table name (ieeet1, ...)
+    gpu_std_exc::NamedTuple
     # GPU event arrays (phase 14c — avoid per-step allocation)
     event_bus::CuVector{Int64}
     event_rfault::CuVector{Float64}
@@ -534,6 +675,9 @@ struct GpuBatchedLayout
     rhs_buf::CuMatrix{Float64}                    # (sys_dim, M)
     # Sparse direct solver backend behind all solver fields above
     linear_solver::GradPower.AbstractDirectSolverBackend
+    # Per-scenario resistive bus faults (set_scenario_faults!); nothing = none.
+    # Host-side holder only: kernels receive its CuVectors, never the Ref.
+    scenario_faults::Base.RefValue{Union{Nothing, GpuScenarioFaults}}
 end
 
 """
@@ -591,7 +735,18 @@ function GpuBatchedLayout(dp::GradPower.DynamicProblem, ps::GradPower.PowerSyste
     gpu_tgov1  = GpuTGOV1Arrays(L.tgov1)
     gpu_sexs   = GpuSEXSArrays(L.sexs)
     gpu_esdc1a = GpuESDC1AArrays(L.esdc1a)
+    gpu_esst4b = GpuESST4BArrays(L.esst4b)
     gpu_ieeest = GpuIEEESTArrays(L.ieeest)
+    gpu_ggov1  = GpuGGOV1Arrays(L.ggov1)
+    gpu_ieeeg1 = GpuIEEEG1Arrays(L.ieeeg1)
+    gpu_hygov  = GpuHYGOVArrays(L.hygov)
+    gpu_std_exc = (ieeet1 = GpuStdExcArrays(L.ieeet1),
+                   expic1 = GpuStdExcArrays(L.expic1),
+                   exac2  = GpuStdExcArrays(L.exac2),
+                   exac1  = GpuStdExcArrays(L.exac1),     # EXAC2 leaves
+                   esac1a = GpuStdExcArrays(L.esac1a),    # EXAC2 leaves
+                   scrx   = GpuStdExcArrays(L.scrx),
+                   esac6a = GpuStdExcArrays(L.esac6a))
 
     # Per-bus injection index for deterministic GPU reduce
     bis_cpu, bil_cpu = build_bus_injection_index(bl_cpu.inj_meta.bus_map, bl_cpu.nbus)
@@ -959,7 +1114,11 @@ function GpuBatchedLayout(dp::GradPower.DynamicProblem, ps::GradPower.PowerSyste
                              di_gpu, isd_gpu,
                              bus_inj_start_gpu, bus_inj_list_gpu,
                              gpu_genrou, gpu_zipload, gpu_static_gen,
-                             gpu_ieesgo, gpu_tgov1, gpu_sexs, gpu_esdc1a, gpu_ieeest,
+                             gpu_ieesgo, gpu_tgov1, gpu_sexs, gpu_esdc1a, gpu_esst4b,
+                             gpu_ieeest,
+                             gpu_ggov1,
+                             gpu_ieeeg1, gpu_hygov,
+                             gpu_std_exc,
                              event_bus, event_rfault, event_status,
                              ybus_to_jnz_gpu, ybus_nzval_cpu_arr,
                              event_jac_diag_pos_gpu,
@@ -994,7 +1153,8 @@ function GpuBatchedLayout(dp::GradPower.DynamicProblem, ps::GradPower.PowerSyste
                              cudss_solver, cudss_csr, csc_to_csr_perm,
                              cudss_rhs, cudss_sol,
                              csr_nzval_batched, solver_batched,
-                             sol_buf, rhs_buf, ds)
+                             sol_buf, rhs_buf, ds,
+                             Ref{Union{Nothing, GpuScenarioFaults}}(nothing))
 end
 
 # -----------------------------------------------------------------------
@@ -1150,6 +1310,36 @@ end
     end
 end
 
+@kernel function ggov1_residual_batched_ka!(f, z, p, online,
+        diff_ptr, alg_ptr, par_ptr, w_idx_arr,
+        @Const(diff_dim))
+    k, m = @index(Global, NTuple)
+    @inbounds if online[k]
+        GradPower._ggov1_residual_one!(@view(f[m,:]), @view(z[m,:]), @view(p[m,:]),
+            diff_ptr, alg_ptr, par_ptr, w_idx_arr, k, diff_dim)
+    end
+end
+
+@kernel function ieeeg1_residual_batched_ka!(f, z, p, online,
+        diff_ptr, alg_ptr, par_ptr, w_idx_arr,
+        @Const(diff_dim))
+    k, m = @index(Global, NTuple)
+    @inbounds if online[k]
+        GradPower._ieeeg1_residual_one!(@view(f[m,:]), @view(z[m,:]), @view(p[m,:]),
+            diff_ptr, alg_ptr, par_ptr, w_idx_arr, k, diff_dim)
+    end
+end
+
+@kernel function hygov_residual_batched_ka!(f, z, p, online,
+        diff_ptr, alg_ptr, par_ptr, w_idx_arr,
+        @Const(diff_dim))
+    k, m = @index(Global, NTuple)
+    @inbounds if online[k]
+        GradPower._hygov_residual_one!(@view(f[m,:]), @view(z[m,:]), @view(p[m,:]),
+            diff_ptr, alg_ptr, par_ptr, w_idx_arr, k, diff_dim)
+    end
+end
+
 @kernel function sexs_residual_batched_ka!(f, z, p, online,
         diff_ptr, par_ptr, vr_idx_arr, vs_idx_arr)
     m, k = @index(Global, NTuple)
@@ -1164,6 +1354,15 @@ end
     m, k = @index(Global, NTuple)
     @inbounds if online[k]
         GradPower._esdc1a_residual_one!(@view(f[m,:]), @view(z[m,:]), @view(p[m,:]),
+            diff_ptr, par_ptr, vr_idx_arr, vs_idx_arr, k)
+    end
+end
+
+@kernel function esst4b_residual_batched_ka!(f, z, p, online,
+        diff_ptr, par_ptr, vr_idx_arr, vs_idx_arr)
+    k, m = @index(Global, NTuple)
+    @inbounds if online[k]
+        GradPower._esst4b_residual_one!(@view(f[m,:]), @view(z[m,:]), @view(p[m,:]),
             diff_ptr, par_ptr, vr_idx_arr, vs_idx_arr, k)
     end
 end
@@ -1255,6 +1454,35 @@ end
     end
 end
 
+@kernel function ggov1_jacobian_batched_ka!(nzval, p, online,
+        par_ptr, jac_pos)
+    k, m = @index(Global, NTuple)
+    @inbounds if online[k]
+        GradPower._ggov1_jacobian_one!(@view(nzval[m,:]), @view(p[m,:]),
+            par_ptr, jac_pos, k)
+    end
+end
+
+@kernel function ieeeg1_jacobian_batched_ka!(nzval, p, online,
+        par_ptr, jac_pos)
+    k, m = @index(Global, NTuple)
+    @inbounds if online[k]
+        GradPower._ieeeg1_jacobian_one!(@view(nzval[m,:]), @view(p[m,:]),
+            par_ptr, jac_pos, k)
+    end
+end
+
+# HYGOV is nonlinear: the Jacobian reads z.
+@kernel function hygov_jacobian_batched_ka!(nzval, z, p, online,
+        diff_ptr, alg_ptr, par_ptr, w_idx_arr, jac_pos,
+        @Const(diff_dim))
+    k, m = @index(Global, NTuple)
+    @inbounds if online[k]
+        GradPower._hygov_jacobian_one!(@view(nzval[m,:]), @view(z[m,:]), @view(p[m,:]),
+            diff_ptr, alg_ptr, par_ptr, w_idx_arr, jac_pos, k, diff_dim)
+    end
+end
+
 @kernel function tgov1_jacobian_batched_ka!(nzval, p, online,
         par_ptr, jac_pos)
     m, k = @index(Global, NTuple)
@@ -1280,6 +1508,178 @@ end
         GradPower._esdc1a_jacobian_one!(@view(nzval[m,:]), @view(z[m,:]), @view(p[m,:]),
             par_ptr, vr_idx_arr, vs_idx_arr, diff_ptr, jac_pos, k)
     end
+end
+
+@kernel function esst4b_jacobian_batched_ka!(nzval, z, p, online,
+        par_ptr, vr_idx_arr, vs_idx_arr, diff_ptr, jac_pos)
+    k, m = @index(Global, NTuple)
+    @inbounds if online[k]
+        GradPower._esst4b_jacobian_one!(@view(nzval[m,:]), @view(z[m,:]), @view(p[m,:]),
+            par_ptr, vr_idx_arr, vs_idx_arr, diff_ptr, jac_pos, k)
+    end
+end
+
+# --- AbstractStdExciter models (IEEET1, ...). UNTESTED on hardware; mirrors
+# the ESST4B batched kernels leaf-for-leaf. ---
+@kernel function ieeet1_residual_batched_ka!(f, z, p, online,
+        diff_ptr, par_ptr, vr_idx_arr, vs_idx_arr)
+    k, m = @index(Global, NTuple)
+    @inbounds if online[k]
+        GradPower._ieeet1_residual_one!(@view(f[m,:]), @view(z[m,:]), @view(p[m,:]),
+            diff_ptr, par_ptr, vr_idx_arr, vs_idx_arr, k)
+    end
+end
+
+@kernel function ieeet1_jacobian_batched_ka!(nzval, z, p, online,
+        par_ptr, vr_idx_arr, vs_idx_arr, diff_ptr, jac_pos)
+    k, m = @index(Global, NTuple)
+    @inbounds if online[k]
+        GradPower._ieeet1_jacobian_one!(@view(nzval[m,:]), @view(z[m,:]), @view(p[m,:]),
+            par_ptr, vr_idx_arr, vs_idx_arr, diff_ptr, jac_pos, k)
+    end
+end
+
+@kernel function expic1_residual_batched_ka!(f, z, p, online,
+        diff_ptr, par_ptr, vr_idx_arr, vs_idx_arr)
+    k, m = @index(Global, NTuple)
+    @inbounds if online[k]
+        GradPower._expic1_residual_one!(@view(f[m,:]), @view(z[m,:]), @view(p[m,:]),
+            diff_ptr, par_ptr, vr_idx_arr, vs_idx_arr, k)
+    end
+end
+
+@kernel function expic1_jacobian_batched_ka!(nzval, z, p, online,
+        par_ptr, vr_idx_arr, vs_idx_arr, diff_ptr, jac_pos)
+    k, m = @index(Global, NTuple)
+    @inbounds if online[k]
+        GradPower._expic1_jacobian_one!(@view(nzval[m,:]), @view(z[m,:]), @view(p[m,:]),
+            par_ptr, vr_idx_arr, vs_idx_arr, diff_ptr, jac_pos, k)
+    end
+end
+
+@kernel function exac2_residual_batched_ka!(f, z, p, online,
+        diff_ptr, par_ptr, vr_idx_arr, vs_idx_arr)
+    k, m = @index(Global, NTuple)
+    @inbounds if online[k]
+        GradPower._exac2_residual_one!(@view(f[m,:]), @view(z[m,:]), @view(p[m,:]),
+            diff_ptr, par_ptr, vr_idx_arr, vs_idx_arr, k)
+    end
+end
+
+@kernel function exac2_jacobian_batched_ka!(nzval, z, p, online,
+        par_ptr, vr_idx_arr, vs_idx_arr, diff_ptr, jac_pos)
+    k, m = @index(Global, NTuple)
+    @inbounds if online[k]
+        GradPower._exac2_jacobian_one!(@view(nzval[m,:]), @view(z[m,:]), @view(p[m,:]),
+            par_ptr, vr_idx_arr, vs_idx_arr, diff_ptr, jac_pos, k)
+    end
+end
+
+@kernel function scrx_residual_batched_ka!(f, z, p, online,
+        diff_ptr, par_ptr, vr_idx_arr, vs_idx_arr)
+    k, m = @index(Global, NTuple)
+    @inbounds if online[k]
+        GradPower._scrx_residual_one!(@view(f[m,:]), @view(z[m,:]), @view(p[m,:]),
+            diff_ptr, par_ptr, vr_idx_arr, vs_idx_arr, k)
+    end
+end
+
+@kernel function scrx_jacobian_batched_ka!(nzval, z, p, online,
+        par_ptr, vr_idx_arr, vs_idx_arr, diff_ptr, jac_pos)
+    k, m = @index(Global, NTuple)
+    @inbounds if online[k]
+        GradPower._scrx_jacobian_one!(@view(nzval[m,:]), @view(z[m,:]), @view(p[m,:]),
+            par_ptr, vr_idx_arr, vs_idx_arr, diff_ptr, jac_pos, k)
+    end
+end
+
+@kernel function esac6a_residual_batched_ka!(f, z, p, online,
+        diff_ptr, par_ptr, vr_idx_arr, vs_idx_arr)
+    k, m = @index(Global, NTuple)
+    @inbounds if online[k]
+        GradPower._esac6a_residual_one!(@view(f[m,:]), @view(z[m,:]), @view(p[m,:]),
+            diff_ptr, par_ptr, vr_idx_arr, vs_idx_arr, k)
+    end
+end
+
+@kernel function esac6a_jacobian_batched_ka!(nzval, z, p, online,
+        par_ptr, vr_idx_arr, vs_idx_arr, diff_ptr, jac_pos)
+    k, m = @index(Global, NTuple)
+    @inbounds if online[k]
+        GradPower._esac6a_jacobian_one!(@view(nzval[m,:]), @view(z[m,:]), @view(p[m,:]),
+            par_ptr, vr_idx_arr, vs_idx_arr, diff_ptr, jac_pos, k)
+    end
+end
+
+function _std_exc_residual_gpu!(gbl, backend, M::Int)
+    t = gbl.gpu_std_exc.ieeet1
+    if t.n > 0
+        kernel = ieeet1_residual_batched_ka!(backend)
+        kernel(gbl.f, gbl.z, gbl.p, t.online,
+               t.diff_ptr, t.par_ptr, t.vr_idx, t.vs_idx; ndrange=(t.n, M))
+    end
+    t = gbl.gpu_std_exc.expic1
+    if t.n > 0
+        kernel = expic1_residual_batched_ka!(backend)
+        kernel(gbl.f, gbl.z, gbl.p, t.online,
+               t.diff_ptr, t.par_ptr, t.vr_idx, t.vs_idx; ndrange=(t.n, M))
+    end
+    # EXAC1 / ESAC1A share the EXAC2 leaves and pvec layout.
+    for t in (gbl.gpu_std_exc.exac2, gbl.gpu_std_exc.exac1, gbl.gpu_std_exc.esac1a)
+        if t.n > 0
+            kernel = exac2_residual_batched_ka!(backend)
+            kernel(gbl.f, gbl.z, gbl.p, t.online,
+                   t.diff_ptr, t.par_ptr, t.vr_idx, t.vs_idx; ndrange=(t.n, M))
+        end
+    end
+    t = gbl.gpu_std_exc.scrx
+    if t.n > 0
+        kernel = scrx_residual_batched_ka!(backend)
+        kernel(gbl.f, gbl.z, gbl.p, t.online,
+               t.diff_ptr, t.par_ptr, t.vr_idx, t.vs_idx; ndrange=(t.n, M))
+    end
+    t = gbl.gpu_std_exc.esac6a
+    if t.n > 0
+        kernel = esac6a_residual_batched_ka!(backend)
+        kernel(gbl.f, gbl.z, gbl.p, t.online,
+               t.diff_ptr, t.par_ptr, t.vr_idx, t.vs_idx; ndrange=(t.n, M))
+    end
+    return nothing
+end
+
+function _std_exc_jacobian_gpu!(gbl, backend, M::Int)
+    t = gbl.gpu_std_exc.ieeet1
+    if t.n > 0
+        kernel = ieeet1_jacobian_batched_ka!(backend)
+        kernel(gbl.J_nzval, gbl.z, gbl.p, t.online,
+               t.par_ptr, t.vr_idx, t.vs_idx, t.diff_ptr, t.jac_pos; ndrange=(t.n, M))
+    end
+    t = gbl.gpu_std_exc.expic1
+    if t.n > 0
+        kernel = expic1_jacobian_batched_ka!(backend)
+        kernel(gbl.J_nzval, gbl.z, gbl.p, t.online,
+               t.par_ptr, t.vr_idx, t.vs_idx, t.diff_ptr, t.jac_pos; ndrange=(t.n, M))
+    end
+    for t in (gbl.gpu_std_exc.exac2, gbl.gpu_std_exc.exac1, gbl.gpu_std_exc.esac1a)
+        if t.n > 0
+            kernel = exac2_jacobian_batched_ka!(backend)
+            kernel(gbl.J_nzval, gbl.z, gbl.p, t.online,
+                   t.par_ptr, t.vr_idx, t.vs_idx, t.diff_ptr, t.jac_pos; ndrange=(t.n, M))
+        end
+    end
+    t = gbl.gpu_std_exc.scrx
+    if t.n > 0
+        kernel = scrx_jacobian_batched_ka!(backend)
+        kernel(gbl.J_nzval, gbl.z, gbl.p, t.online,
+               t.par_ptr, t.vr_idx, t.vs_idx, t.diff_ptr, t.jac_pos; ndrange=(t.n, M))
+    end
+    t = gbl.gpu_std_exc.esac6a
+    if t.n > 0
+        kernel = esac6a_jacobian_batched_ka!(backend)
+        kernel(gbl.J_nzval, gbl.z, gbl.p, t.online,
+               t.par_ptr, t.vr_idx, t.vs_idx, t.diff_ptr, t.jac_pos; ndrange=(t.n, M))
+    end
+    return nothing
 end
 
 @kernel function ieeest_jacobian_batched_ka!(nzval, z, p, online,
@@ -1386,6 +1786,8 @@ function _residual_all_scenarios_gpu!(gbl::GpuBatchedLayout, dyn::GradPower.Powe
     tg = gbl.gpu_tgov1
     sx = gbl.gpu_sexs
     ex = gbl.gpu_esdc1a
+    s4 = gbl.gpu_esst4b
+    gg = gbl.gpu_ggov1
     pss = gbl.gpu_ieeest
     n_genrou = gbl.inj_meta_n_genrou
     n_zipload = gbl.inj_meta_n_zipload
@@ -1428,6 +1830,26 @@ function _residual_all_scenarios_gpu!(gbl::GpuBatchedLayout, dyn::GradPower.Powe
                tg.diff_ptr, tg.alg_ptr, tg.par_ptr, tg.w_idx,
                diff_dim; ndrange=(M, tg.n))
     end
+    if gg.n > 0
+        kernel = ggov1_residual_batched_ka!(backend)
+        kernel(gbl.f, gbl.z, gbl.p, gg.online,
+               gg.diff_ptr, gg.alg_ptr, gg.par_ptr, gg.w_idx,
+               diff_dim; ndrange=(gg.n, M))
+    end
+    g1 = gbl.gpu_ieeeg1
+    if g1.n > 0
+        kernel = ieeeg1_residual_batched_ka!(backend)
+        kernel(gbl.f, gbl.z, gbl.p, g1.online,
+               g1.diff_ptr, g1.alg_ptr, g1.par_ptr, g1.w_idx,
+               diff_dim; ndrange=(g1.n, M))
+    end
+    hy = gbl.gpu_hygov
+    if hy.n > 0
+        kernel = hygov_residual_batched_ka!(backend)
+        kernel(gbl.f, gbl.z, gbl.p, hy.online,
+               hy.diff_ptr, hy.alg_ptr, hy.par_ptr, hy.w_idx,
+               diff_dim; ndrange=(hy.n, M))
+    end
     if pss.n > 0
         kernel = ieeest_residual_batched_ka!(backend)
         kernel(gbl.f, gbl.z, gbl.p, pss.online,
@@ -1444,6 +1866,12 @@ function _residual_all_scenarios_gpu!(gbl::GpuBatchedLayout, dyn::GradPower.Powe
         kernel(gbl.f, gbl.z, gbl.p, ex.online,
                ex.diff_ptr, ex.par_ptr, ex.vr_idx, ex.vs_idx; ndrange=(M, ex.n))
     end
+    if s4.n > 0
+        kernel = esst4b_residual_batched_ka!(backend)
+        kernel(gbl.f, gbl.z, gbl.p, s4.online,
+               s4.diff_ptr, s4.par_ptr, s4.vr_idx, s4.vs_idx; ndrange=(s4.n, M))
+    end
+    _std_exc_residual_gpu!(gbl, backend, M)   # IEEET1, ...
     if zt.n > 0
         kernel = zipload_residual_batched_ka!(backend)
         kernel(gbl.f, gbl.z, gbl.p, gbl.inj, zt.online,
@@ -1472,6 +1900,12 @@ function _residual_all_scenarios_gpu!(gbl::GpuBatchedLayout, dyn::GradPower.Powe
         kernel(gbl.f, gbl.z, gbl.event_bus, gbl.event_rfault, gbl.event_status, net_ptr;
                ndrange=(M, length(events)))
     end
+    # Per-scenario faults (status already on the device, see set_scenario_faults!)
+    sf = gbl.scenario_faults[]
+    if sf !== nothing
+        kernel = events_fun_per_scenario_ka!(backend)
+        kernel(gbl.f, gbl.z, sf.bus, sf.rfault, sf.active, net_ptr; ndrange=M)
+    end
 
     KernelAbstractions.synchronize(backend)
     return nothing
@@ -1499,6 +1933,8 @@ function _jacobian_all_scenarios_gpu!(gbl::GpuBatchedLayout, dyn::GradPower.Powe
     tg = gbl.gpu_tgov1
     sx = gbl.gpu_sexs
     ex = gbl.gpu_esdc1a
+    s4 = gbl.gpu_esst4b
+    gg = gbl.gpu_ggov1
     pss = gbl.gpu_ieeest
     ybus_nnz = length(gbl.ybus_nzval_cpu)
 
@@ -1529,6 +1965,24 @@ function _jacobian_all_scenarios_gpu!(gbl::GpuBatchedLayout, dyn::GradPower.Powe
         kernel(gbl.J_nzval, gbl.p, tg.online,
                tg.par_ptr, tg.jac_pos; ndrange=(M, tg.n))
     end
+    if gg.n > 0
+        kernel = ggov1_jacobian_batched_ka!(backend)
+        kernel(gbl.J_nzval, gbl.p, gg.online,
+               gg.par_ptr, gg.jac_pos; ndrange=(gg.n, M))
+    end
+    g1 = gbl.gpu_ieeeg1
+    if g1.n > 0
+        kernel = ieeeg1_jacobian_batched_ka!(backend)
+        kernel(gbl.J_nzval, gbl.p, g1.online,
+               g1.par_ptr, g1.jac_pos; ndrange=(g1.n, M))
+    end
+    hy = gbl.gpu_hygov
+    if hy.n > 0
+        kernel = hygov_jacobian_batched_ka!(backend)
+        kernel(gbl.J_nzval, gbl.z, gbl.p, hy.online,
+               hy.diff_ptr, hy.alg_ptr, hy.par_ptr, hy.w_idx, hy.jac_pos,
+               diff_dim; ndrange=(hy.n, M))
+    end
     if sx.n > 0
         kernel = sexs_jacobian_batched_ka!(backend)
         kernel(gbl.J_nzval, gbl.z, gbl.p, sx.online,
@@ -1539,6 +1993,12 @@ function _jacobian_all_scenarios_gpu!(gbl::GpuBatchedLayout, dyn::GradPower.Powe
         kernel(gbl.J_nzval, gbl.z, gbl.p, ex.online,
                ex.par_ptr, ex.vr_idx, ex.vs_idx, ex.diff_ptr, ex.jac_pos; ndrange=(M, ex.n))
     end
+    if s4.n > 0
+        kernel = esst4b_jacobian_batched_ka!(backend)
+        kernel(gbl.J_nzval, gbl.z, gbl.p, s4.online,
+               s4.par_ptr, s4.vr_idx, s4.vs_idx, s4.diff_ptr, s4.jac_pos; ndrange=(s4.n, M))
+    end
+    _std_exc_jacobian_gpu!(gbl, backend, M)   # IEEET1, ...
     if pss.n > 0
         kernel = ieeest_jacobian_batched_ka!(backend)
         kernel(gbl.J_nzval, gbl.z, gbl.p, pss.online,
@@ -1567,6 +2027,15 @@ function _jacobian_all_scenarios_gpu!(gbl::GpuBatchedLayout, dyn::GradPower.Powe
         kernel = events_jac_gpu_kernel!(backend)
         kernel(gbl.J_nzval, gbl.event_rfault, gbl.event_status,
                gbl.event_jac_diag_pos; ndrange=(M, length(events)))
+    end
+    # Per-scenario faults: -1/r on the (vr,vr), (vi,vi) diagonal of the full J.
+    # The Schur path copies these bus-diagonal entries into the reduced D
+    # block (J_to_S maps), so the same J positions serve both integrators.
+    sf = gbl.scenario_faults[]
+    if sf !== nothing
+        kernel = events_jac_per_scenario_ka!(backend)
+        kernel(gbl.J_nzval, sf.rfault, sf.active, sf.jac_vr_pos, sf.jac_vi_pos;
+               ndrange=M)
     end
 
     KernelAbstractions.synchronize(backend)
@@ -2384,6 +2853,7 @@ function integrate_gpu_shared!(
 )
     dyn     = ps.dynamic::GradPower.PowerSystemDynamics
     GradPower._check_gpu_events(ps, "integrate_gpu_shared")
+    _check_no_scenario_faults(gbl, "integrate_gpu_shared!")
     L       = dyn.layout::GradPower.SimulationLayout
     M       = gbl.M
     sys_dim = gbl.sys_dim
@@ -2776,6 +3246,7 @@ function integrate_gpu_shared_multi!(
 )
     dyn     = ps.dynamic::GradPower.PowerSystemDynamics
     GradPower._check_gpu_events(ps, "integrate_gpu_shared_multi")
+    _check_no_scenario_faults(gbl, "integrate_gpu_shared_multi!")
     L       = dyn.layout::GradPower.SimulationLayout
     M       = gbl.M
     sys_dim = gbl.sys_dim
@@ -2855,6 +3326,16 @@ end
 # the batch: one norm over all scenarios, and the uniform batched factorization
 # is refreshed for all of them. On failure the step is retried from its initial
 # guess with full Newton. `reuse.enabled = false` is full Newton.
+# Batch indices whose own residual (last Newton iterate, gbl.f is M x sys_dim)
+# is above the per-scenario share of the batch tolerance, or not finite. The
+# batch converges when ||f|| < tol*sqrt(sys_dim*M), so after a failure at
+# least one scenario is above tol*sqrt(sys_dim).
+function _unconverged_scenarios(gbl::GpuBatchedLayout, tol::Float64)
+    r = Array(vec(sqrt.(sum(abs2, gbl.f; dims=2))))
+    thr = tol * sqrt(Float64(gbl.sys_dim))
+    return findall(x -> !isfinite(x) || x > thr, r)
+end
+
 function _newton_with_retry!(loop!, gbl::GpuBatchedLayout, reuse::GradPower.JacobianReuse,
                              zstart::Union{Nothing,CuMatrix{Float64}})
     reuse.enabled || return loop!(false)
@@ -2883,16 +3364,18 @@ function _newton_step_schur_cudss_gpu!(
     tol::Float64 = 1e-10,
     reuse::GradPower.JacobianReuse = GradPower.JacobianReuse(false),
     zstart::Union{Nothing,CuMatrix{Float64}} = nothing,
+    alive::Union{Nothing,CuMatrix{Bool}} = nothing,
 )
     return _newton_with_retry!(gbl, reuse, zstart) do use_reuse
-        _newton_loop_schur_cudss_gpu!(gbl, dyn, L, dt, reuse, use_reuse, itermax, tol)
+        _newton_loop_schur_cudss_gpu!(gbl, dyn, L, dt, reuse, use_reuse, itermax, tol, alive)
     end
 end
 
 function _newton_loop_schur_cudss_gpu!(gbl::GpuBatchedLayout, dyn::GradPower.PowerSystemDynamics,
                                        L::GradPower.SimulationLayout, dt::Float64,
                                        reuse::GradPower.JacobianReuse, use_reuse::Bool,
-                                       itermax::Int, tol::Float64)
+                                       itermax::Int, tol::Float64,
+                                       alive::Union{Nothing,CuMatrix{Bool}} = nothing)
     M       = gbl.M
     sys_dim = gbl.sys_dim
     n_red   = gbl.S_n
@@ -2906,8 +3389,14 @@ function _newton_loop_schur_cudss_gpu!(gbl::GpuBatchedLayout, dyn::GradPower.Pow
     norm_prev = Inf
 
     for iter in 1:itermax
+        # Dropped scenarios (alive[m] == false, see integrate_gpu_schur_cudss!
+        # `failed_at`) stay at z_k with a zero residual: they take a zero Newton
+        # update and do not count towards convergence.
+        alive === nothing || (gbl.z .= ifelse.(alive, gbl.z, gbl.zold))
+
         # 1. Residual + backward Euler
         _beuler_all_scenarios_gpu!(gbl, dyn, L, dt)
+        alive === nothing || (gbl.f .= ifelse.(alive, gbl.f, 0.0))
 
         # 2. Convergence check
         norm_f = norm(f_flat)
@@ -3133,6 +3622,132 @@ function _add_to_row!(z::CuMatrix, dz::CuVector, m::Int, n::Int, backend)
 end
 
 # -----------------------------------------------------------------------
+# Per-scenario resistive bus faults for integrate_gpu_cudss! and
+# integrate_gpu_schur_cudss!
+# -----------------------------------------------------------------------
+
+"""
+    set_scenario_faults!(gbl, ps, bus, rfault, ton, toff) -> gbl
+
+Give scenario `m` of `gbl` its own resistive bus fault: shunt `1/rfault[m]` at
+INTERNAL bus `bus[m]` (`ps.busmap[ext_no]`), active for `ton[m] <= t < toff[m]`.
+This is what `GradPower.integrate!` does with the single event
+`ContingencyEvent(bus[m], rfault[m], ton[m], toff[m])` on that scenario.
+All four vectors have length `gbl.M`. `ton[m] = Inf` means no fault (`bus`,
+`rfault`, `toff` of that scenario are ignored); `toff[m] = Inf` means never
+cleared. Requires `0 < ton <= toff`, `rfault > 0` finite.
+
+Applied by `integrate_gpu_cudss!` and `integrate_gpu_schur_cudss!` (which then
+require `isempty(ps.dynamic.events)`) until [`clear_scenario_faults!`](@ref).
+The event schedule is the union of all scenarios' on/off steps; at each such
+step the whole batch is re-solved at dt = 0 (scenarios whose fault did not
+change are already converged and move by O(newton_tol)), the shared
+factorization is refreshed, and the predictor restarts for the scenarios
+whose fault changed. Each distinct event step costs one dt = 0 Newton solve
+plus one refactorization of the batch.
+"""
+function set_scenario_faults!(gbl::GpuBatchedLayout, ps::GradPower.PowerSystem,
+                              bus::AbstractVector{<:Integer}, rfault::AbstractVector{<:Real},
+                              ton::AbstractVector{<:Real}, toff::AbstractVector{<:Real})
+    M = gbl.M
+    for (name, v) in (("bus", bus), ("rfault", rfault), ("ton", ton), ("toff", toff))
+        length(v) == M || throw(DimensionMismatch("$name has length $(length(v)), expected M = $M"))
+    end
+    nbus = length(ps.buses)
+    nbus == gbl.nbus ||
+        throw(ArgumentError("ps has $nbus buses but the layout was built for $(gbl.nbus)"))
+    bus_h = ones(Int, M); r_h = ones(Float64, M)
+    ton_h = fill(Inf, M); toff_h = fill(Inf, M)
+    for m in 1:M
+        t_on = Float64(ton[m])
+        t_on == Inf && continue                       # unfaulted scenario
+        (isfinite(t_on) && t_on > 0) ||
+            throw(ArgumentError("scenario $m: ton must be finite and > 0, or Inf for no fault (got $t_on)"))
+        b = Int(bus[m])
+        1 <= b <= nbus || throw(ArgumentError("scenario $m: internal bus $b not in 1:$nbus"))
+        r = Float64(rfault[m])
+        (isfinite(r) && r > 0) ||
+            throw(ArgumentError("scenario $m: rfault must be finite and > 0 (got $r)"))
+        t_off = Float64(toff[m])
+        t_off >= t_on || throw(ArgumentError("scenario $m: toff = $t_off < ton = $t_on"))
+        bus_h[m] = b; r_h[m] = r; ton_h[m] = t_on; toff_h[m] = t_off
+    end
+    vr_pos, vi_pos = _precompute_per_scenario_jac_diag!(gbl, bus_h)
+    (any(iszero, Array(vr_pos)) || any(iszero, Array(vi_pos))) &&
+        error("set_scenario_faults!: a fault bus has no diagonal entry in the Jacobian pattern")
+    gbl.scenario_faults[] = GpuScenarioFaults(CuVector(bus_h), CuVector(r_h),
+                                              CUDA.zeros(Bool, M), vr_pos, vi_pos,
+                                              bus_h, r_h, ton_h, toff_h, zeros(Bool, M))
+    return gbl
+end
+
+"""
+    clear_scenario_faults!(gbl) -> gbl
+
+Remove the per-scenario faults set by [`set_scenario_faults!`](@ref); the
+integrators then apply `ps.dynamic.events` (shared by all scenarios) again.
+"""
+function clear_scenario_faults!(gbl::GpuBatchedLayout)
+    gbl.scenario_faults[] = nothing
+    return gbl
+end
+
+function _check_no_scenario_faults(gbl::GpuBatchedLayout, what::AbstractString)
+    gbl.scenario_faults[] === nothing ||
+        throw(ArgumentError("$what does not support per-scenario faults; " *
+                            "call clear_scenario_faults!(gbl) or use integrate_gpu_cudss! / " *
+                            "integrate_gpu_schur_cudss!"))
+    return nothing
+end
+
+# Per-scenario fault state for one integration: (sf, schedule) with the
+# schedule of (step, scenario, :on/:off) sorted stably by step, i.e. in the
+# order `GradPower.integrate!` processes each scenario's ContingencyEvent.
+# All statuses start off on the device.
+function _scenario_fault_setup(gbl::GpuBatchedLayout, events, dt::Float64, what::AbstractString)
+    sched = Tuple{Int,Int,Symbol}[]
+    sf = gbl.scenario_faults[]
+    sf === nothing && return sf, sched
+    isempty(events) ||
+        throw(ArgumentError("$what: per-scenario faults (set_scenario_faults!) cannot be combined " *
+                            "with ps.dynamic.events; empty ps.dynamic.events or call clear_scenario_faults!"))
+    for m in eachindex(sf.ton)
+        isfinite(sf.ton[m]) || continue
+        kon = Int(round(sf.ton[m] / dt))
+        kon >= 1 || throw(ArgumentError("scenario $m: fault at t = $(sf.ton[m]) is before the " *
+                                        "first step (dt = $dt); use ton >= dt"))
+        push!(sched, (kon, m, :on))
+        isfinite(sf.toff[m]) && push!(sched, (Int(round(sf.toff[m] / dt)), m, :off))
+    end
+    sort!(sched; by = x -> x[1], alg = MergeSort)
+    _upload_fault_status!(sf, false)
+    return sf, sched
+end
+
+function _upload_fault_status!(sf::GpuScenarioFaults, value::Union{Nothing,Bool} = nothing)
+    value === nothing || fill!(sf.active_host, value)
+    copyto!(sf.active, sf.active_host)
+    return nothing
+end
+
+# Apply the per-scenario fault actions scheduled at step k; marks the
+# scenarios concerned in `affected`. Returns (any_event, new schedule index).
+function _apply_scenario_faults!(sf::GpuScenarioFaults, sched, si::Int, k::Int,
+                                 affected::Vector{Bool})
+    fill!(affected, false)
+    any_event = false
+    while si <= length(sched) && sched[si][1] == k
+        _, m, action = sched[si]
+        sf.active_host[m] = action === :on
+        affected[m] = true
+        any_event = true
+        si += 1
+    end
+    any_event && _upload_fault_status!(sf)
+    return any_event, si
+end
+
+# -----------------------------------------------------------------------
 # integrate_gpu_cudss! — fully GPU-resident with cuDSS direct solve
 # -----------------------------------------------------------------------
 
@@ -3151,6 +3766,10 @@ all scenarios of the batch. Set both to `false` for full Newton.
 Output: `trajs[m]` holds the rows `save_idxs` of scenario `m` at the steps
 `1:save_every:nsteps+1`, in `save_eltype`, as in `GradPower.integrate!`.
 Only those values are kept on the device and downloaded once at the end.
+
+Faults: the resistive `ContingencyEvent`s of `ps.dynamic.events` apply to every
+scenario; alternatively [`set_scenario_faults!`](@ref) gives each scenario its
+own fault (then `ps.dynamic.events` must be empty).
 """
 function integrate_gpu_cudss!(
     gbl::GpuBatchedLayout,
@@ -3183,6 +3802,10 @@ function integrate_gpu_cudss!(
         push!(event_schedule, (Int(round(ev.toff / dt)), ei, :off))
     end
     sort!(event_schedule, by = x -> x[1])
+    # Per-scenario faults (set_scenario_faults!) replace the shared events.
+    sf, sf_schedule = _scenario_fault_setup(gbl, events, dt, "integrate_gpu_cudss")
+    sf_affected = zeros(Bool, M)
+    sf_mask = sf === nothing ? nothing : CUDA.zeros(Bool, M, 1)
 
     # GPU-resident stored output (see GpuRecorder)
     backend = CUDABackend()
@@ -3199,6 +3822,7 @@ function integrate_gpu_cudss!(
 
     try
     sched_idx = 1
+    sf_idx = 1
     for k in 1:nsteps
         copyto!(gbl.zold, gbl.z)
         # Initial guess 2 z_k - z_{k-1} (not across events); zold stays z_k.
@@ -3225,22 +3849,35 @@ function integrate_gpu_cudss!(
             any_event = true
             sched_idx += 1
         end
+        if sf !== nothing
+            any_event, sf_idx = _apply_scenario_faults!(sf, sf_schedule, sf_idx, k, sf_affected)
+        end
 
         if any_event
             GradPower._mark_result_event!(result_context, k)
             # The equations changed: the factorization is stale and the
             # trajectory is not smooth across the event.
             reuse.dt = NaN
-            have_prev = false
-            copyto!(gbl.event_status, Bool[ev.status for ev in events])
+            if sf === nothing
+                have_prev = false
+                copyto!(gbl.event_status, Bool[ev.status for ev in events])
+            end
             copyto!(gbl.zold, gbl.z)
             ok = _newton_step_cudss_gpu!(gbl, dyn, L, 0.0; tol = newton_tol,
                                          reuse = reuse, zstart = zstart)
             GradPower.check_newton(ok, tvec[k + 1], "GPU cuDSS dt=0 event re-solve")
+            # Per-scenario faults: the whole batch was re-solved (unchanged
+            # scenarios move by O(newton_tol)); restart the predictor of the
+            # scenarios whose fault changed (guess = z_k), keep the others'.
+            if sf !== nothing && predictor && have_prev
+                copyto!(sf_mask, reshape(sf_affected, M, 1))
+                zprev .= ifelse.(sf_mask, gbl.z, zprev)
+            end
         end
     end
     finally
         foreach(GradPower.deactivate!, events)
+        sf === nothing || _upload_fault_status!(sf, false)
     end
 
     # Single download of the stored output at the end
@@ -3259,7 +3896,15 @@ end
 GPU-resident batched integration using Schur-complement reduction.
 A_k factored via cuBLAS batched, S solved via cuDSS. `jacobian_reuse`,
 `predictor` and the output options (`save_every`, `save_idxs`, `save_eltype`)
-as in [`integrate_gpu_cudss!`](@ref).
+as in [`integrate_gpu_cudss!`](@ref), and so are the faults (shared
+`ps.dynamic.events` or per-scenario [`set_scenario_faults!`](@ref)).
+
+By default a Newton failure of any scenario throws a `NewtonConvergenceError`
+naming the unconverged scenarios. With `failed_at` (a length-M vector) those
+scenarios are dropped instead: `failed_at[m]` is set to the time of the step
+scenario m failed at (NaN for the others), its state stays frozen from then on
+(its stored output is meaningless), and the step is retried for the rest of
+the batch, which goes on to `tf`.
 """
 function integrate_gpu_schur_cudss!(
     gbl::GpuBatchedLayout,
@@ -3274,6 +3919,7 @@ function integrate_gpu_schur_cudss!(
     save_eltype::Type{<:AbstractFloat} = Float64,
     result::Bool = false,
     scenario_ids = nothing,
+    failed_at::Union{Nothing,AbstractVector{Float64}} = nothing,
 )
     dyn     = ps.dynamic::GradPower.PowerSystemDynamics
     GradPower._check_gpu_events(ps, "integrate_gpu_schur_cudss")
@@ -3292,6 +3938,10 @@ function integrate_gpu_schur_cudss!(
         push!(event_schedule, (Int(round(ev.toff / dt)), ei, :off))
     end
     sort!(event_schedule, by = x -> x[1])
+    # Per-scenario faults (set_scenario_faults!) replace the shared events.
+    sf, sf_schedule = _scenario_fault_setup(gbl, events, dt, "integrate_gpu_schur_cudss")
+    sf_affected = zeros(Bool, M)
+    sf_mask = sf === nothing ? nothing : CUDA.zeros(Bool, M, 1)
 
     # GPU-resident stored output (see GpuRecorder)
     backend = CUDABackend()
@@ -3306,8 +3956,33 @@ function integrate_gpu_schur_cudss!(
     zprev = predictor ? similar(gbl.z) : nothing        # z_{k-1}
     have_prev = false
 
+    # Scenario dropping (`failed_at`): mask of the scenarios still integrated.
+    if failed_at !== nothing
+        length(failed_at) == M || throw(ArgumentError("failed_at must have length M = $M"))
+        fill!(failed_at, NaN)
+    end
+    alive_h = fill(true, M)
+    alive = failed_at === nothing ? nothing : CUDA.ones(Bool, M, 1)
+    # One Newton solve from gbl.z (zold = z_k); on failure either throw or drop
+    # the unconverged scenarios and retry the rest from z_k.
+    function solve!(dt_::Float64, t::Float64, what::String)
+        while true
+            _newton_step_schur_cudss_gpu!(gbl, dyn, L, dt_; tol = newton_tol, reuse = reuse,
+                                          zstart = zstart, alive = alive) && return nothing
+            bad = _unconverged_scenarios(gbl, newton_tol)
+            (failed_at === nothing || isempty(bad)) &&
+                throw(GradPower.NewtonConvergenceError(t, what, bad))
+            alive_h[bad] .= false
+            failed_at[bad] .= t
+            copyto!(alive, reshape(alive_h, M, 1))
+            copyto!(gbl.z, gbl.zold)
+            reuse.dt = NaN
+        end
+    end
+
     try
     sched_idx = 1
+    sf_idx = 1
     for k in 1:nsteps
         copyto!(gbl.zold, gbl.z)
         # Initial guess 2 z_k - z_{k-1} (not across events); zold stays z_k.
@@ -3316,9 +3991,7 @@ function integrate_gpu_schur_cudss!(
             copyto!(zprev, gbl.zold)
         end
 
-        ok = _newton_step_schur_cudss_gpu!(gbl, dyn, L, dt; tol = newton_tol,
-                                           reuse = reuse, zstart = zstart)
-        GradPower.check_newton(ok, tvec[k + 1], "GPU Schur time step")
+        solve!(dt, tvec[k + 1], "GPU Schur time step")
         have_prev = true
 
         _record_gpu!(rec, gbl.z, k + 1)
@@ -3334,22 +4007,33 @@ function integrate_gpu_schur_cudss!(
             any_event = true
             sched_idx += 1
         end
+        if sf !== nothing
+            any_event, sf_idx = _apply_scenario_faults!(sf, sf_schedule, sf_idx, k, sf_affected)
+        end
 
         if any_event
             GradPower._mark_result_event!(result_context, k)
             # The equations changed: the factorization is stale and the
             # trajectory is not smooth across the event.
             reuse.dt = NaN
-            have_prev = false
-            copyto!(gbl.event_status, Bool[ev.status for ev in events])
+            if sf === nothing
+                have_prev = false
+                copyto!(gbl.event_status, Bool[ev.status for ev in events])
+            end
             copyto!(gbl.zold, gbl.z)
-            ok = _newton_step_schur_cudss_gpu!(gbl, dyn, L, 0.0; tol = newton_tol,
-                                               reuse = reuse, zstart = zstart)
-            GradPower.check_newton(ok, tvec[k + 1], "GPU Schur dt=0 event re-solve")
+            solve!(0.0, tvec[k + 1], "GPU Schur dt=0 event re-solve")
+            # Per-scenario faults: the whole batch was re-solved (unchanged
+            # scenarios move by O(newton_tol)); restart the predictor of the
+            # scenarios whose fault changed (guess = z_k), keep the others'.
+            if sf !== nothing && predictor && have_prev
+                copyto!(sf_mask, reshape(sf_affected, M, 1))
+                zprev .= ifelse.(sf_mask, gbl.z, zprev)
+            end
         end
     end
     finally
         foreach(GradPower.deactivate!, events)
+        sf === nothing || _upload_fault_status!(sf, false)
     end
 
     # Single download of the stored output at the end

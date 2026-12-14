@@ -72,19 +72,32 @@ end
 # ============================
 
 """
-    from_psse(raw_data_file::String, dyr_file::String)
+    from_psse(raw_file::String, dyr_file; kwargs...)
+    from_psse(raw::PsystemRaw, dyr_file; kwargs...)
 
-Reads a PSSE raw file and a PSSE dyr file and constructs a PowerSystem
+Reads a PSSE raw file (or an already-parsed `PsystemRaw`) and a PSSE dyr file
+and constructs a PowerSystem.
 
 `mech_input` selects how GENROU/GENSAL machines turn the mechanical input into
 torque: `:torque` (default) or `:power` (PSS/E form, divided by
 speed).
+
+`static_gen_mode` (`:pv` default, `:pq` or `:load`) is passed to
+`set_dynamics!` and selects how active generators without a dyr machine record
+are represented (see `set_dynamics!`).
 """
-function from_psse(raw_file::String, dyr_file::Union{String, Nothing};
+function from_psse(raw_file::String, dyr_file::Union{String, Nothing}; kwargs...)
+    return from_psse(read_psse_raw(raw_file), dyr_file; kwargs...)
+end
+
+# Build from an already-parsed (and possibly modified) raw case. Operating-point
+# sweeps edit loads/dispatch on the `PsystemRaw` before this call, so the
+# ZIP loads and machine models are created from the modified values.
+function from_psse(raw::PsystemRaw, dyr_file::Union{String, Nothing};
                     add_static_gen_stubs::Bool=true,
                     surrogates::Bool=false,
-                    mech_input::Symbol=:torque)
-    raw = read_psse_raw(raw_file)
+                    mech_input::Symbol=:torque,
+                    static_gen_mode::Symbol=:pv)
     sys = raw_to_grad(raw)
     if dyr_file !== nothing
         # Drop GENROU/GENSAL dynamic rows whose (bus, id) doesn't
@@ -97,7 +110,8 @@ function from_psse(raw_file::String, dyr_file::Union{String, Nothing};
         end
         psd = PowerSystemDynamics(dyr_file; active_gen_keys=active, surrogates=surrogates,
                                   mech_input=mech_input)
-        set_dynamics!(sys, psd; add_static_gen_stubs=add_static_gen_stubs)
+        set_dynamics!(sys, psd; add_static_gen_stubs=add_static_gen_stubs,
+                      static_gen_mode=static_gen_mode)
     end
     return sys
 end
@@ -111,8 +125,19 @@ const DEVICE_TYPE_MAP = Dict(
     "GENSAL" => Gensal,
     "IEESGO" => IEESGO,
     "TGOV1"  => TGOV1,
+    "IEEEG1" => IEEEG1,
+    "GGOV1"  => GGOV1,
+    "HYGOV"  => HYGOV,
     "SEXS"   => SEXS,
     "ESDC1A" => ESDC1A,
+    "ESST4B" => ESST4B,
+    "IEEET1" => IEEET1,   # src/exciters_psse.jl
+    "EXPIC1" => EXPIC1,   # src/exciters_psse.jl
+    "EXAC2"  => EXAC2,    # src/exciters_psse.jl
+    "EXAC1"  => EXAC1,    # src/exciters_psse.jl (EXAC2 kernels)
+    "ESAC1A" => ESAC1A,   # src/exciters_psse.jl (EXAC2 kernels)
+    "SCRX"   => SCRX,     # src/exciters_psse.jl
+    "ESAC6A" => ESAC6A,   # src/exciters_psse.jl
     "IEEEST" => IEEEST,
     # add more device types here
 )
@@ -131,57 +156,23 @@ const DEVICE_TYPE_MAP = Dict(
 # Surrogates are OPT-IN. `from_psse(...; surrogates=true)` enables them, and
 # every redirected record is reported distinctly from native ones.
 #
-# Constants for GGOV1, EXPIC1, SCRX and ESAC6A are taken from uqgrid's own
-# compatibility redirects (uqgrid/uqgrid/io/parse.py) so the two simulators
-# agree. `R` is passed on machine base; `set_ratio!` converts it to system
-# base, matching uqgrid's `R * basemva / mbase`.
-#
-# The remaining entries are GradPower-local: uqgrid implements those natively,
-# so there is no upstream mapping to copy. They reuse the same surrogate shape.
-
-_f(fields, i) = parse(Float64, fields[i])
+# A model with a native kernel is always built natively, surrogates or not, so
+# only models without one are listed. Of the twelve this was written for
+# (ACTIVSg2000's controllers), only ESDC2A is still missing.
 
 # uqgrid's SEXS surrogate: a plain fast AVR with effectively no output limit.
 _sexs_surrogate(bus, id) = SEXS(bus, id, 0.4, 5.0, 20.0, 1.0, -99.0, 99.0)
 
-# uqgrid's TGOV1 surrogate shape; only the droop R comes from the record.
-_tgov1_surrogate(bus, id, R) = TGOV1(bus, id, R, 0.1, 1.2, 0.0, 0.2, 10.0, 0.0)
-
 _surrogate_bus_id(fields) = (parse(Int64, fields[1]), String(fields[3]))
-
-function _ggov1_as_tgov1(fields)
-    bus, id = _surrogate_bus_id(fields)
-    # uqgrid requires Rselect = Fswitch = 1 for the redirect to be meaningful.
-    rselect, fswitch = Int(_f(fields, 4)), Int(_f(fields, 5))
-    (rselect, fswitch) == (1, 1) ||
-        @warn "GGOV1 surrogate at bus $bus id $id has Rselect=$rselect Fswitch=$fswitch (expected 1,1); droop may not be comparable."
-    _tgov1_surrogate(bus, id, _f(fields, 6))          # field 6 = R
-end
-
-function _hygov_as_tgov1(fields)
-    bus, id = _surrogate_bus_id(fields)
-    _tgov1_surrogate(bus, id, _f(fields, 4))          # field 4 = permanent droop R
-end
-
-function _ieeeg1_as_tgov1(fields)
-    bus, id = _surrogate_bus_id(fields)
-    K = _f(fields, 6)                                  # field 6 = K = 1/R
-    _tgov1_surrogate(bus, id, K > 0 ? 1.0 / K : 0.05)
-end
 
 _exciter_as_sexs(fields) = _sexs_surrogate(_surrogate_bus_id(fields)...)
 
-# Tier 1 -- MIRRORED REDIRECTS. uqgrid itself redirects these four models onto
-# TGOV1/SEXS rather than implementing them, and we copy its mapping and its
-# constants verbatim (uqgrid/uqgrid/io/parse.py). Using them keeps GradPower
-# and the reference simulator on the same footing, so a GradPower-vs-uqgrid
-# comparison on a case containing them remains meaningful.
-const DYR_REDIRECT_MAP = Dict{String,Function}(
-    "GGOV1"  => _ggov1_as_tgov1,
-    "EXPIC1" => _exciter_as_sexs,
-    "SCRX"   => _exciter_as_sexs,
-    "ESAC6A" => _exciter_as_sexs,
-)
+# Tier 1 -- MIRRORED REDIRECTS: models uqgrid itself redirects rather than
+# implements, mapped with uqgrid's constants (uqgrid/uqgrid/io/parse.py). All
+# four (GGOV1 -> TGOV1; EXPIC1, SCRX, ESAC6A -> SEXS) are now native here, so a
+# GradPower-vs-uqgrid comparison over them compares the native model against
+# uqgrid's stand-in.
+const DYR_REDIRECT_MAP = Dict{String,Function}()
 
 # Tier 2 -- LOCAL SURROGATES. uqgrid implements every one of these NATIVELY, so
 # there is no upstream mapping to copy and no oracle behind the substitution.
@@ -190,16 +181,7 @@ const DYR_REDIRECT_MAP = Dict{String,Function}(
 # GradPower-vs-uqgrid comparison over them compares different equations.
 #
 # Do not use Tier 2 for validation, parameter studies, or published results.
-# The honest fix is to implement the models natively;
-# ESST4B is the highest-value one at 278 ACTIVSg2000 records.
 const DYR_LOCAL_SURROGATE_MAP = Dict{String,Function}(
-    "HYGOV"  => _hygov_as_tgov1,
-    "IEEEG1" => _ieeeg1_as_tgov1,
-    "ESST4B" => _exciter_as_sexs,
-    "EXAC1"  => _exciter_as_sexs,
-    "EXAC2"  => _exciter_as_sexs,
-    "ESAC1A" => _exciter_as_sexs,
-    "IEEET1" => _exciter_as_sexs,
     "ESDC2A" => _exciter_as_sexs,
 )
 
@@ -668,6 +650,7 @@ function raw_to_grad(raw::PsystemRaw)
         push!(buses_with_active_gen, busmap[gen.busn])
     end
 
+    n_remote = 0
     for gen in raw.gens
         gen.status == 1 || continue
         bus = busmap[gen.busn]
@@ -675,11 +658,22 @@ function raw_to_grad(raw::PsystemRaw)
                         gen.qt/baseMVA, gen.qb/baseMVA))
         # PV/SLACK buses: voltage setpoint comes from the generator's vs field,
         # not the bus's flat-start magnitude.
+        # A unit regulating a REMOTE bus (IREG != 0, != its own bus) has a vs
+        # meant for that bus; the power flow only regulates terminals, so such
+        # a unit keeps its terminal at the solved magnitude stored in the bus
+        # record instead (exact for the published operating point). Using vs
+        # at the terminal moved 1125 ACTIVSg70k terminals by up to 0.08 pu and
+        # shifted ~300 MW of losses onto the slack.
         bt = buses[bus].type
         if bt == 2 || bt == 3
-            buses[bus].v0m = gen.vs
+            if gen.ireg != 0 && gen.ireg != gen.busn
+                n_remote += 1
+            else
+                buses[bus].v0m = gen.vs
+            end
         end
     end
+    n_remote > 0 && @info "$n_remote generator(s) regulate a remote bus: their terminal keeps the bus record's voltage magnitude as setpoint."
 
     # Downgrade PV (type=2) buses to PQ (type=1) when no active gen remains.
     # SLACK (type=3) stays as-is by convention.
@@ -740,7 +734,7 @@ function create_device_vector(devices;
                 from_data_fields(device_type, device; mech_input) :
                 from_data_fields(device_type, device)
             push!(parsed, (dev, String(device_type_name)))
-            swap, zero_se1 = sat_point_corrections(device_type, device)
+            swap, zero_se1 = sat_point_corrections(dev, device_type, device)
             if swap || zero_se1
                 push!(sat_corrected, (String(device_type_name), dev.bus, String(dev.id), swap, zero_se1))
             end

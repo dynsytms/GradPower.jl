@@ -387,33 +387,17 @@ function _solve_pf(psys::PowerSystem; verbose=false, fdiff=false)
     return psol
 end
 
-# Apply a converged power-flow solution back onto the PowerSystem: bus
-# voltages, and the reactive (and, at the slack, active) dispatch implied by
-# the solution. Buses that the Q-limit loop has pinned are type 1 (PQ) by then,
-# so their `qsch` is left at the limit value rather than recomputed.
 # Split a bus's reactive dispatch `qtot` across its generators.
 #
-# The even split is what this code has always done and is what you want with no
-# limit data: every machine at the bus carries the same share. But under
-# Q-limit enforcement it is wrong at the machine level. A bus can sit inside
-# its AGGREGATE limits while an even split pushes a small unit far outside its
-# own: ACTIVSg2000 bus 7422 has one 3.5 MVAr unit alongside four 57 MVAr units,
-# and an even split hands the small one 0.41 pu against a 0.035 pu ceiling.
-#
-# So when limits are being enforced we project the even split onto the box
-# while preserving the bus total, which is what uqgrid's power flow does:
-# hand out an equal share; any unit for which that share is outside its own
-# range is fixed at the violated bound and removed; re-share the remainder
-# among the rest; repeat. Each pass fixes at least one unit, so it terminates.
-#
-# This is deliberately a strict generalisation of the even split rather than,
-# say, allocating in proportion to each unit's reactive range: when no limit
-# binds it reproduces the even split exactly, so enabling `enforce_q_limits`
-# changes the dispatch only at buses where a machine really is at a bound.
-#
-# `qtot` outside the aggregate box has no projection that preserves the sum.
-# That happens only at the slack, which is intentionally never limited, so we
-# fall back to the even split there.
+# Without limit enforcement every machine at the bus carries the same share
+# (no limit data to do better). With limits enforced, the bus total is shared
+# in proportion to each unit's reactive range, as MATPOWER does: every unit sits
+# at the same fraction of its own range, so a bus at its aggregate limit puts
+# every unit at its own limit, and a small unit next to large ones (ACTIVSg2000
+# bus 7422: one 3.5 MVAr unit and four 57 MVAr units) is not handed an equal
+# share far outside its capability. This is the rule the ACTIVSg2000 v1
+# dataset was generated with. Falls back to the even split when the aggregate
+# range is unbounded or zero.
 function _distribute_q!(psys::PowerSystem, gidx, qtot::Float64, proportional::Bool)
     n = length(gidx)
     even!() = for g in gidx; psys.gens[g].qsch = qtot / n; end
@@ -421,39 +405,19 @@ function _distribute_q!(psys::PowerSystem, gidx, qtot::Float64, proportional::Bo
     proportional || return even!()
     qmin_s = sum(psys.gens[g].qmin for g in gidx)
     qmax_s = sum(psys.gens[g].qmax for g in gidx)
-    (qtot < qmin_s || qtot > qmax_s) && return even!()
-
-    free = trues(n)
-    remaining = qtot
-    nfree = n
-    while nfree > 0
-        share = remaining / nfree
-        fixed = 0
-        for k in 1:n
-            free[k] || continue
-            gen = psys.gens[gidx[k]]
-            if share < gen.qmin
-                gen.qsch = gen.qmin
-            elseif share > gen.qmax
-                gen.qsch = gen.qmax
-            else
-                continue
-            end
-            remaining -= gen.qsch
-            free[k] = false
-            nfree -= 1
-            fixed += 1
-        end
-        if fixed == 0                       # share is feasible for every unit left
-            for k in 1:n
-                free[k] && (psys.gens[gidx[k]].qsch = share)
-            end
-            break
-        end
+    rng = qmax_s - qmin_s
+    (isfinite(rng) && rng > 1e-12) || return even!()
+    for g in gidx
+        gen = psys.gens[g]
+        gen.qsch = gen.qmin + (qtot - qmin_s) * (gen.qmax - gen.qmin) / rng
     end
     return nothing
 end
 
+# Apply a converged power-flow solution back onto the PowerSystem: bus
+# voltages, and the reactive (and, at the slack, active) dispatch implied by
+# the solution. Buses that the Q-limit loop has pinned are type 1 (PQ) by then,
+# so their `qsch` is left at the limit value rather than recomputed.
 function _apply_pf_solution!(psys::PowerSystem, psol::PowerFlowSolution, bus_to_gen;
                              proportional_q::Bool=false)
     # Update bus voltages

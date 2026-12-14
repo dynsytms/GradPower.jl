@@ -1,0 +1,35 @@
+1 'GENROU'  1            7.729        0.047        0.859        0.068
+                4.31         0.01          1.9266       1.8442       0.3812
+                0.5469       0.2889       0.2443       0.115        0.627     /
+
+2   'GENROU'  1            12.8         0.05         3.9          0.05
+                  0.56          0.001          1.98         1.81         0.208
+                  0.3          0.15         0.1          0.1134       0.5345       /
+
+3   'GENROU'  1            12.8         0.05         3.9          0.05
+                  5.6          0.01          1.98         1.81         0.208
+                  0.3          0.15         0.1          0.1134       0.5345       /
+
+// GGOV1 records.  CON order after (bus,'GGOV1',id):
+//   Rselect Flag R Tpelec maxerr minerr Kpgov Kigov Kdgov Tdgov Vmax Vmin
+//   Tact Kturb Wfnl Tb Tc Teng Tfload Kpload Kiload Ldref Dm Ropen Rclose
+//   Kimw Aset Ka Ta Trate db Tsa Tsb Rup Rdown
+//
+// Machine 1: representative ACTIVSg2000-style record (Tc = 0).
+1 'GGOV1' 1   1 1 0.04 1.0  0.05 -0.05 10.0   2.0    0.0 1.0 1.0 0.15
+              0.1289 1.3041 0.2 0.5 0.0  0.0 3.0 1.0 1.0 1.0 0.0
+              0.1 -0.1 0.0 0.01 10.0 0.1 390.24 0.0 4.0 5.0 99.0 -99.0  /
+
+// Machine 2: ZERO time constants everywhere they divide
+// (Tpelec = Tdgov = Tact = Tb = 0) — exercises the GGOV1_TMIN flooring
+// path in fill_pvec! / the table builder.
+2 'GGOV1' 1   1 1 0.05 0.0  0.05 -0.05 8.0    3.0    0.0 0.0 1.0 0.15
+              0.0 1.25 0.2 0.0 0.0 0.0  3.0 2.0 0.67 1.0 0.0
+              1.0 -1.0 0.0 0.01 10.0 0.1 0.0 0.0 4.0 5.0 99.0 -99.0  /
+
+// Machine 3: nonzero turbine lead Tc, nonzero damping Dm, and a nonzero
+// derivative gain Kdgov/Tdgov — exercises the washout state, which is
+// dead (Kdgov = 0) in every ACTIVSg2000 record.
+3 'GGOV1' 1   1 1 0.04 1.5  0.05 -0.05 21.071 0.0553 0.4 0.2 1.0 0.15
+              0.2767 1.5 0.2 0.5 0.15 0.0 3.0 2.0 1.0 1.0 0.3
+              1.0 -1.0 0.0 0.01 10.0 0.1 107.28 0.0 4.0 5.0 99.0 -99.0  /

@@ -1,0 +1,28 @@
+1 'GENROU'  1            7.729        0.047        0.859        0.068
+                4.31         0.01          1.9266       1.8442       0.3812
+                0.5469       0.2889       0.2443       0.115        0.627     /
+
+2   'GENROU'  1            12.8         0.05         3.9          0.05         
+                  0.56          0.001          1.98         1.81         0.208        
+                  0.3          0.15         0.1          0.1134       0.5345       /
+
+3   'GENROU'  1            12.8         0.05         3.9          0.05         
+                  5.6          0.01          1.98         1.81         0.208        
+                  0.3          0.15         0.1          0.1134       0.5345       /
+
+// EXPIC1 records.  Field order after BUS 'EXPIC1' ID (24 values):
+//   TR KA TA1 VR1 VR2 TA2 TA3 TA4 VRMAX VRMIN KF TF1 TF2 EFDMAX EFDMIN
+//   KE TE E1 SE1 E2 SE2 KP KI KC
+//
+// Bus 1: verbatim ACTIVSg2000 row (bus 1051): TR = TA2 = TA3 = TA4 = TF2 =
+//        TE = KE = KF = 0 (static exciter, every zero-T floor exercised).
+//        Has the IEEEST below attached, exercising the v_s input.
+1 'EXPIC1' 1  0 3 1 1 -0.87 0 0 0 1 -0.87 0 1 0 7.4304 0 0 0 1 0 1.2 0 6.4388 0 0.08 /
+// Bus 2: general (non-degenerate) path, not present in ACTIVSg2000: nonzero
+//        TR, lead-lag TA2/TA3, lag TA4, rate feedback KF/TF1/TF2, and a
+//        rotating exciter TE > 0 with KE = 1 and active saturation.
+2 'EXPIC1' 1  0.02 3 1 1 -0.87 0.5 0.1 0.05 1 -0.87 0.05 1 0.1 7.0 0 1.0 0.5 1.5 0.1 2.0 0.3 6.0 0 0.08 /
+// Bus 3: verbatim ACTIVSg2000 row (bus 2023).
+3 'EXPIC1' 1  0 4 1 1 -0.87 0 0 0 1 -0.87 0 1 0 6.9794 0 0 0 1 0 1.2 0 5.7449 0 0.08 /
+// IEEEST PSS on machine 1 (verbatim ACTIVSg2000 row, bus 1048).
+1 'IEEEST'  1  1  0  1.013  0.013  0  0  1.013  0.113  0  0.02  0  0  1.65  1.65  3  0.1  -0.1  0  0  /
