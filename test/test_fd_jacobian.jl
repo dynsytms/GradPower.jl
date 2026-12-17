@@ -242,6 +242,72 @@ end
     @test _max_row_err(J, J_fd, rows) < 1e-5
 end
 
+@testset "FD Jacobian: IEEEST zero time-constant bypasses" begin
+    # Verify exact analytic Jacobian against FiniteDiff across all zero-denominator
+    # bypass combinations (matching PSS/E / ACTIVSg DYR records).
+    cases = [
+        ("A3=A4=0, T3=T4=0 (ACTIVSg500)",  (1.013, 0.013, 0.0, 0.0, 1.013, 0.113, 10.0, 0.02, 0.0, 0.0, 1.65, 1.65, 3.0)),
+        ("A3=A4=0, T1=0, T3=T4=0 (ACTIVSg2000/70k)", (1.013, 0.013, 0.0, 0.0, 1.013, 0.113, 0.0, 0.02, 0.0, 0.0, 1.65, 1.65, 3.0)),
+        ("A3=A4=0, T1=T2=0, T3=T4=0 (all bypasses)", (1.013, 0.013, 0.0, 0.0, 1.013, 0.113, 0.0, 0.0, 0.0, 0.0, 1.65, 1.65, 3.0)),
+        ("A4>0, T1=T2=0, T4>0 (LL1 bypass only)",    (0.06, 0.04, 0.06, 0.04, 0.08, 0.04, 0.0, 0.0, 0.2, 0.02, 5.0, 0.1, 1.0)),
+    ]
+    raw_path = joinpath(EX, "2bus.raw")
+    for (label, params) in cases
+        A1, A2, A3, A4, A5, A6, T1, T2, T3, T4, T5, T6, KS = params
+        dyr_str = """
+        1 'GENROU' 1  6.5  0.035  0.6  0.05  3.0  0.0  1.8  1.7  0.3  0.55  0.25  0.2  0.0  0.0 /
+        1 'SEXS'   1  0.1  8.0  20.0  0.05  -999.0  999.0 /
+        1 'IEEEST' 1  1  0  $A1  $A2  $A3  $A4  $A5  $A6  $T1  $T2  $T3  $T4  $T5  $T6  $KS  999  -999  999  -999 /
+        """
+        mktemp() do path, io
+            write(io, dyr_str)
+            close(io)
+            ps = from_psse(raw_path, path)
+            GradPower.build_network!(ps)
+            GradPower.runpf!(ps)
+            dp = GradPower.DynamicProblem(ps)
+            GradPower.initialize_dynamics!(dp, ps)
+
+            L = ps.dynamic.layout
+            tab = L.ieeest
+            dd = ps.dynamic.diff_dim
+            n = length(dp.zvec)
+
+            # Perturb states and omega away from equilibrium so all derivatives are active
+            z_pert = copy(dp.zvec)
+            for k in 1:tab.n
+                dp_k = Int(tab.diff_ptr[k])
+                for j in 0:6
+                    z_pert[dp_k + j] = 0.01 * (j + 1)
+                end
+                z_pert[dd + Int(tab.alg_ptr[k])] = 0.05
+                wi = Int(tab.w_idx[k])
+                wi > 0 && (z_pert[wi] = 0.003)
+            end
+
+            J = GradPower.preallocate_jacobian(ps)
+            fill!(J.nzval, 0.0)
+            GradPower.ieeest_jacobian_batch!(J, z_pert, dp.pvec, tab, dd)
+
+            J_fd = FiniteDiff.finite_difference_jacobian(z_pert) do z
+                f = zeros(n)
+                GradPower.ieeest_residual_batch!(f, z, dp.pvec, tab, dd)
+                return f
+            end
+
+            rows = Int[]
+            for k in 1:tab.n
+                dp_k = Int(tab.diff_ptr[k])
+                append!(rows, dp_k:dp_k+6)
+                push!(rows, dd + Int(tab.alg_ptr[k]))
+            end
+            @testset "$label" begin
+                @test _max_row_err(J, J_fd, rows) < 1e-5
+            end
+        end
+    end
+end
+
 @testset "FD Jacobian: ZIPLoad" begin
     ps, dp, L, dd, np, n = _setup("2bus.raw", "2bus.dyr")
     tab = L.zipload

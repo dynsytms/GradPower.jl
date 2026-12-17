@@ -271,3 +271,81 @@ end
         @test J[ap_k, ap_k] != 0.0
     end
 end
+
+@testset "IEEEST zero time-constant bypass and parameter validation" begin
+    # Parameter validation rejects non-bypass zero denominators and unsupported modes
+    @test_throws ArgumentError GradPower.IEEEST(1, "1", 2, 0, 1.0, 0.01, 0.0, 0.0, 1.0, 0.1, 0.0, 0.02, 0.0, 0.0, 1.65, 1.65, 3.0, 0.1, -0.1, 0.0, 0.0)
+    @test_throws ArgumentError GradPower.IEEEST(1, "1", 1, 0, 1.0, 0.0,  0.0, 0.0, 1.0, 0.1, 0.0, 0.02, 0.0, 0.0, 1.65, 1.65, 3.0, 0.1, -0.1, 0.0, 0.0)
+    @test_throws ArgumentError GradPower.IEEEST(1, "1", 1, 0, 1.0, 0.01, 0.5, 0.0, 1.0, 0.1, 0.0, 0.02, 0.0, 0.0, 1.65, 1.65, 3.0, 0.1, -0.1, 0.0, 0.0)
+    @test_throws ArgumentError GradPower.IEEEST(1, "1", 1, 0, 1.0, 0.01, 0.0, 0.0, 1.0, 0.1, 1.0, 0.0,  0.0, 0.0, 1.65, 1.65, 3.0, 0.1, -0.1, 0.0, 0.0)
+    @test_throws ArgumentError GradPower.IEEEST(1, "1", 1, 0, 1.0, 0.01, 0.0, 0.0, 1.0, 0.1, 0.0, 0.02, 1.0, 0.0, 1.65, 1.65, 3.0, 0.1, -0.1, 0.0, 0.0)
+    @test_throws ArgumentError GradPower.IEEEST(1, "1", 1, 0, 1.0, 0.01, 0.0, 0.0, 1.0, 0.1, 0.0, 0.02, 0.0, 0.0, 1.65, 0.0,  3.0, 0.1, -0.1, 0.0, 0.0)
+
+    # ACTIVSg500-style IEEEST parameters (A3=A4=0, T3=T4=0, T1=10, T2=0.02):
+    # verify exact zero preservation, KA parity, frozen bypassed states, and clean damping.
+    dyr_str = """
+    1 'GENROU' 1  6.5  0.035  0.6  0.05  3.0  0.0  1.8  1.7  0.3  0.55  0.25  0.2  0.0  0.0 /
+    1 'SEXS'   1  0.1  8.0  100.0  0.05  -4.0  5.0 /
+    1 'IEEEST' 1  1  0  1.013  0.013  0  0  1.013  0.113  10  0.02  0  0  1.65  1.65  3  0.1  -0.1  0  0 /
+    """
+    mktemp() do path, io
+        write(io, dyr_str)
+        close(io)
+        ps = from_psse(joinpath(EX_DK, "2bus.raw"), path)
+        GradPower.build_network!(ps)
+        GradPower.runpf!(ps)
+        dp = GradPower.DynamicProblem(ps)
+        GradPower.initialize_dynamics!(dp, ps)
+
+        L = ps.dynamic.layout
+        @test L.ieeest.n == 1
+        @test L.ieeest.A3[1] == 0.0
+        @test L.ieeest.A4[1] == 0.0
+        @test L.ieeest.T3[1] == 0.0
+        @test L.ieeest.T4[1] == 0.0
+
+        # KA CPU wrapper matches plain-loop residual and Jacobian at a perturbed state
+        dyn = ps.dynamic::GradPower.PowerSystemDynamics
+        net = ps.network::GradPower.Network
+        z_pert = copy(dp.zvec)
+        dp_k = Int(L.ieeest.diff_ptr[1])
+        z_pert[dp_k] = 0.01
+        z_pert[dp_k + 1] = -0.02
+        z_pert[Int(L.ieeest.w_idx[1])] = 0.002
+
+        f1 = zeros(length(z_pert))
+        GradPower._rhs_fun_batched!(f1, z_pert, dp.uvec, dp.pvec, dyn, net.ybus_real, L)
+        inj_meta = GradPower.InjectionMeta(L)
+        inj = zeros(2 * inj_meta.n_total)
+        f2 = zeros(length(z_pert))
+        GradPower._rhs_fun_ka_cpu!(f2, z_pert, dp.uvec, dp.pvec, inj, dyn, net.ybus_real, L, inj_meta)
+        @test maximum(abs, f1 - f2) <= 1e-14
+
+        J1 = GradPower.preallocate_jacobian(ps)
+        J2 = GradPower.preallocate_jacobian(ps)
+        fill!(J1.nzval, 0.0)
+        GradPower._rhs_jac_batched!(J1, z_pert, dp.uvec, dp.pvec, dyn, net.ybus_real, L)
+        fill!(J2.nzval, 0.0)
+        GradPower._rhs_jac_ka_cpu!(J2, z_pert, dp.uvec, dp.pvec, dyn, net.ybus_real, L)
+        @test maximum(abs, J1.nzval - J2.nzval) == 0.0
+
+        # Integration keeps bypassed states (s2, s3, s5) identically 0 and damps cleanly
+        # without the spurious 5 Hz resonance from clamping A3=A4=0 to 0.001.
+        add_event!(ps, ContingencyEvent(1, 10.0, 0.2, 0.25))
+        tvec, traj = integrate!(dp, ps, 3.0; dt=1.0/120.0)
+        @test all(isfinite, traj)
+        @test maximum(abs, @view traj[dp_k + 2, :]) == 0.0   # F2_x1 bypassed
+        @test maximum(abs, @view traj[dp_k + 3, :]) == 0.0   # F2_x2 bypassed
+        @test maximum(abs, @view traj[dp_k + 5, :]) == 0.0   # LL2_x bypassed
+        # PSS output responds actively during the transient and damps by t = 3 s
+        vs_row = dyn.diff_dim + Int(L.ieeest.alg_ptr[1])
+        @test maximum(abs, @view traj[vs_row, :]) > 1e-4
+        @test abs(traj[vs_row, end]) < 1e-3 * maximum(abs, @view traj[vs_row, :])
+
+        # Monolithic and Schur agree to machine precision
+        dp2 = GradPower.DynamicProblem(ps)
+        GradPower.initialize_dynamics!(dp2, ps)
+        _, traj_schur = integrate!(dp2, ps, 3.0; dt=1.0/120.0, solver=:schur)
+        @test maximum(abs, traj .- traj_schur) < 1e-11
+    end
+end

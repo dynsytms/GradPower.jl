@@ -1,6 +1,6 @@
 # IEEEST Power System Stabilizer.
 #
-# Signal chain (all time constants nonzero, limits disabled):
+# Signal chain (limits disabled):
 #
 #   input (omega-1) -> Lag2ndOrd(K=1, T1=A1, T2=A2)
 #                   -> LeadLag2ndOrd(T1=A3, T2=A4, T3=A5, T4=A6)
@@ -29,30 +29,34 @@
 #   A1, A2, A3, A4, A5, A6, T1, T2, T3, T4, T5, T6, KS,
 #   LSMAX, LSMIN, VCU, VCL, MODE, BUSR
 #
-# Residual equations (derived from IEEEST transfer-function block diagram):
+# Residual equations (derived from PSS/E IEEEST transfer-function block diagram):
 #
 #   sig = omega - 1  (MODE=1)
 #
 #   F1 (Lag2ndOrd, K=1, T1=A1, T2=A2):
-#     A2 * ds0 = sig - s1 - A1*s0
+#     ds0 = (sig - s1 - A1*s0) / A2
 #     ds1 = s0
 #
 #   F2 (LeadLag2ndOrd, T1=A3, T2=A4, T3=A5, T4=A6):
-#     A4 * ds2 = s1 - s3 - A3*s2
-#     ds3 = s2
-#     y2 = s3 + A5*s2 + (A6/A4)*(s1 - s3 - A3*s2)   [inline algebraic]
+#     When A4 == 0 (with A3 == 0), F1*F2 = (1 + A5*s + A6*s^2)/(1 + A1*s + A2*s^2):
+#       ds2 = 0,  ds3 = 0
+#       y2  = s1 + A5*s0 + A6*ds0                    [inline algebraic]
+#     Otherwise (A4 > 0):
+#       ds2 = (s1 - s3 - A3*s2) / A4
+#       ds3 = s2
+#       y2  = s3 + A5*s2 + A6*ds2                    [inline algebraic]
 #
 #   LL1 (LeadLag, T1=T1, T2=T2):
-#     T2 * ds4 = y2 - s4
-#     y3 = s4 + (T1/T2)*(y2 - s4)                    [inline algebraic]
+#     When T2 == 0 (with T1 == 0): ds4 = 0, y3 = y2
+#     Otherwise (T2 > 0):          ds4 = (y2 - s4)/T2, y3 = s4 + T1*ds4
 #
 #   LL2 (LeadLag, T1=T3, T2=T4):
-#     T4 * ds5 = y3 - s5
-#     y4 = s5 + (T3/T4)*(y3 - s5)                    [inline algebraic]
+#     When T4 == 0 (with T3 == 0): ds5 = 0, y4 = y3
+#     Otherwise (T4 > 0):          ds5 = (y3 - s5)/T4, y4 = s5 + T3*ds5
 #
 #   Washout (T=T6, K=T5):
-#     T6 * ds6 = KS*y4 - s6
-#     v_s = (T5/T6)*(KS*y4 - s6)                     [alg equation]
+#     ds6 = (KS*y4 - s6) / T6
+#     v_s = T5 * ds6                                 [alg equation]
 #
 # Limits (LSMAX/LSMIN, VCU/VCL) parsed and stored but NOT enforced.
 # Limit enforcement deferred to a future phase.
@@ -92,6 +96,15 @@ end
 
 function IEEEST(bus, id, MODE, BUSR, A1, A2, A3, A4, A5, A6,
                 T1, T2, T3, T4, T5, T6, KS, LSMAX, LSMIN, VCU, VCL)
+    MODE == 1 || throw(ArgumentError("IEEEST MODE=$MODE not supported; only MODE=1 (rotor speed deviation) is implemented."))
+    A2 > 0.0 || throw(ArgumentError("IEEEST A2 must be positive (got $A2)."))
+    (A4 > 0.0 || (A3 == 0.0 && A4 == 0.0)) ||
+        throw(ArgumentError("IEEEST requires A4 > 0, or A3 = A4 = 0 for denominator bypass (got A3=$A3, A4=$A4)."))
+    (T2 > 0.0 || (T1 == 0.0 && T2 == 0.0)) ||
+        throw(ArgumentError("IEEEST requires T2 > 0, or T1 = T2 = 0 for bypass (got T1=$T1, T2=$T2)."))
+    (T4 > 0.0 || (T3 == 0.0 && T4 == 0.0)) ||
+        throw(ArgumentError("IEEEST requires T4 > 0, or T3 = T4 = 0 for bypass (got T3=$T3, T4=$T4)."))
+    T6 > 0.0 || throw(ArgumentError("IEEEST T6 must be positive (got $T6)."))
     # 7 diff, 1 alg (v_s), 1 ctrl (omega), 19 params
     IEEEST(7, 1, 1, 19, bus, id, MODE, BUSR,
            A1, A2, A3, A4, A5, A6, T1, T2, T3, T4, T5, T6, KS,
@@ -123,27 +136,6 @@ function from_data_fields(::Type{IEEEST}, fields::Vector{SubString{String}})
     LSMIN = parse(Float64, fields[20])
     VCU   = parse(Float64, fields[21])
     VCL   = parse(Float64, fields[22])
-
-    # Only MODE=1 (rotor speed deviation) is supported.
-    MODE != 1 && error("IEEEST MODE=$MODE not supported; only MODE=1 (rotor speed deviation) is implemented.")
-
-    # Clamp zero time constants: a zero pair (e.g. A3=A4=0) means "bypass
-    # this lead-lag block" (unity gain). We replace zeros with a value large
-    # enough to avoid introducing stiffness (1/eps must stay comparable to
-    # 1/dt, not 1e6) but small enough to act as a passthrough.
-    _EPS_TC = 0.001
-    A1 = A1 == 0.0 ? _EPS_TC : A1
-    A2 = A2 == 0.0 ? _EPS_TC : A2
-    A3 = A3 == 0.0 ? _EPS_TC : A3
-    A4 = A4 == 0.0 ? _EPS_TC : A4
-    A5 = A5 == 0.0 ? _EPS_TC : A5
-    A6 = A6 == 0.0 ? _EPS_TC : A6
-    T1 = T1 == 0.0 ? _EPS_TC : T1
-    T2 = T2 == 0.0 ? _EPS_TC : T2
-    T3 = T3 == 0.0 ? _EPS_TC : T3
-    T4 = T4 == 0.0 ? _EPS_TC : T4
-    T5 = T5 == 0.0 ? _EPS_TC : T5
-    T6 = T6 == 0.0 ? _EPS_TC : T6
 
     IEEEST(bus, id, MODE, BUSR, A1, A2, A3, A4, A5, A6,
            T1, T2, T3, T4, T5, T6, KS, LSMAX, LSMIN, VCU, VCL)
@@ -224,27 +216,48 @@ function initialize_dynamics!(
     sig = w
 
     # F1: Lag2ndOrd
-    f[1] = (sig - s1 - A1*s0) / A2
+    f1 = (sig - s1 - A1*s0) / A2
+    f[1] = f1
     f[2] = s0
 
-    # F2: LeadLag2ndOrd (inline y2)
-    f[3] = (s1 - s3 - A3*s2) / A4
-    f[4] = s2
-    y2 = s3 + A5*s2 + (A6/A4)*(s1 - s3 - A3*s2)
+    # F2: LeadLag2ndOrd (inline y2; pin bypassed states to 0 for nonsingular init Jacobian)
+    if A4 == 0.0
+        f[3] = s2
+        f[4] = s3
+        y2 = s1 + A5*s0 + A6*f1
+    else
+        f3 = (s1 - s3 - A3*s2) / A4
+        f[3] = f3
+        f[4] = s2
+        y2 = s3 + A5*s2 + A6*f3
+    end
 
     # LL1: LeadLag (inline y3)
-    f[5] = (y2 - s4) / T2
-    y3 = s4 + (T1/T2)*(y2 - s4)
+    if T2 == 0.0
+        f[5] = s4
+        y3 = y2
+    else
+        f5 = (y2 - s4) / T2
+        f[5] = f5
+        y3 = s4 + T1*f5
+    end
 
     # LL2: LeadLag (inline y4)
-    f[6] = (y3 - s5) / T4
-    y4 = s5 + (T3/T4)*(y3 - s5)
+    if T4 == 0.0
+        f[6] = s5
+        y4 = y3
+    else
+        f6 = (y3 - s5) / T4
+        f[6] = f6
+        y4 = s5 + T3*f6
+    end
 
     # Washout
-    f[7] = (KS*y4 - s6) / T6
+    f7 = (KS*y4 - s6) / T6
+    f[7] = f7
 
     # Alg: v_s = (T5/T6)*(KS*y4 - s6)
-    f[8] = vs - (T5/T6)*(KS*y4 - s6)
+    f[8] = vs - T5*f7
 
     # Ctrl: w must equal 0 at init (speed deviation = 0 at SS)
     f[9] = w
