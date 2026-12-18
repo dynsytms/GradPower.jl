@@ -186,7 +186,9 @@ function build_state_manifest(ps::GradPower.PowerSystem)
         dtype = device.dtype
         bus_internal = dyn.map.bus[device_index]
         bus_external = ps.buses[bus_internal].i
-        id = hasproperty(dtype, :id) ? GradPower._normalize_id(getproperty(dtype, :id)) : ""
+        # StaticGenerator has no id; uqgrid names it static@<internal bus, 0-based>.
+        id = dtype isa GradPower.StaticGenerator ? "static@$(bus_internal - 1)" :
+             hasproperty(dtype, :id) ? GradPower._normalize_id(getproperty(dtype, :id)) : ""
         model = lowercase(get_device_name(dtype))
         for (offset, name) in enumerate(get_diff_names(dtype))
             push!(manifest, Dict("index" => device.diff_ptr + offset - 1,
