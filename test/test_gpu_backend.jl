@@ -242,7 +242,7 @@ end
     # Trajectories of both exact GPU paths vs CPU full Newton
     z0 = copy(dp.zvec)
     add_event!(ps, GradPower.ContingencyEvent(4, 0.02, 0.1, 0.2))
-    _, tr_cpu = integrate!(dp, ps, 0.5; jacobian_reuse = false, predictor = false)
+    _, tr_cpu = integrate!(dp, ps, 0.5; integrator = :backward_euler, jacobian_reuse = false, predictor = false)
     for f in (ext.integrate_gpu_cudss!, ext.integrate_gpu_schur_cudss!)
         dp.zvec .= z0
         g1 = ext.GpuBatchedLayout(dp, ps, 1; linear_solver = ls)
@@ -263,7 +263,7 @@ end
     GradPower.initialize_dynamics!(dp, ps)
     z0 = copy(dp.zvec)
     add_event!(ps, GradPower.ContingencyEvent(7, 0.02, 0.1, 0.2))
-    _, tr_cpu = integrate!(dp, ps, 0.5; jacobian_reuse = false, predictor = false)
+    _, tr_cpu = integrate!(dp, ps, 0.5; integrator = :backward_euler, jacobian_reuse = false, predictor = false)
     dp.zvec .= z0
     g1 = ext.GpuBatchedLayout(dp, ps, 1; linear_solver = ls)
     _, tr = ext.integrate_gpu_cudss!(g1, ps, 0.5)
@@ -322,7 +322,8 @@ end
 
     # CPU batched reference
     bl = GradPower.BatchedLayout(dp, ps, 1)
-    tvec_cpu, trajs_cpu = GradPower.integrate_batched!(bl, ps, 1.0; dt=1.0/120.0)
+    tvec_cpu, trajs_cpu = GradPower.integrate_batched!(bl, ps, 1.0; dt=1.0/120.0,
+                                                        integrator=:backward_euler)
 
     for M in [1, 4]
         gbl = ext.GpuBatchedLayout(dp, ps, M; linear_solver = ls)
@@ -393,7 +394,8 @@ end
     GradPower.add_event!(ps, GradPower.ContingencyEvent(1, 0.02, 0.1, 0.2))
 
     bl = GradPower.BatchedLayout(dp, ps, 1)
-    tvec_cpu, trajs_cpu = GradPower.integrate_batched!(bl, ps, 1.0; dt=1.0/120.0)
+    tvec_cpu, trajs_cpu = GradPower.integrate_batched!(bl, ps, 1.0; dt=1.0/120.0,
+                                                        integrator=:backward_euler)
 
     for M in [1, 4]
         gbl = ext.GpuBatchedLayout(dp, ps, M; linear_solver = ls)
@@ -498,7 +500,7 @@ end
     M = 3
     refs = map(1:M) do m
         dp.zvec .= z0; dp.pvec .= scaled_p(m)
-        integrate!(dp, ps, 0.5; jacobian_reuse = false, predictor = false, newton_tol = 1e-11)[2]
+        integrate!(dp, ps, 0.5; integrator = :backward_euler, jacobian_reuse = false, predictor = false, newton_tol = 1e-11)[2]
     end
     dp.zvec .= z0; dp.pvec .= p0
 

@@ -18,16 +18,54 @@ None of these options change *what* is simulated, only accuracy and cost.
 
 | `integrator` | formula on differential states | order |
 |:--|:--|:--|
-| `:backward_euler` (default) | ``x_{k+1} = x_k + h\, f(z_{k+1})`` | 1 |
-| `:crank_nicolson` | ``x_{k+1} = x_k + \tfrac{h}{2}\big(f(z_{k+1}) + f(z_k)\big)`` | 2 |
+| `:crank_nicolson` (default) | ``x_{k+1} = x_k + \tfrac{h}{2}\big(f(z_{k+1}) + f(z_k)\big)`` | 2 |
+| `:backward_euler` | ``x_{k+1} = x_k + h\, f(z_{k+1})`` | 1 |
 
 In both cases Newton enforces the algebraic equations to the requested residual
 tolerance at each converged step.
-- **Backward Euler** strongly damps fast modes. That makes it robust, but it
-  also damps the electromechanical oscillations you may want to see.
-- **Crank–Nicolson** has less numerical damping and is second-order on smooth
-  solutions. It can permit larger steps for a given accuracy, but it is not
-  L-stable: stiff modes or discontinuities can produce numerical oscillations.
+- **Crank–Nicolson** has little numerical damping and is second-order on smooth
+  solutions. It is not L-stable: stiff modes hit by a discontinuity can
+  produce a numerical oscillation that decays slowly.
+- **Backward Euler** strongly damps fast modes. That makes it robust, but at
+  the default step it also damps the electromechanical oscillations most
+  studies want to see.
+
+When dynamic limits are on (`limit_method != :none`), the default switches to
+backward Euler, because the limit equations are formulated for it. The GPU
+integrators are backward-Euler only.
+
+!!! note "Changed default"
+    Before this release the default was backward Euler. Pass
+    `integrator = :backward_euler` to reproduce earlier results (the uqgrid
+    regression references, for example, were generated with it).
+
+### Accuracy at the default step
+
+A resistive fault (0.2–0.3 s) on ACTIVSg70k, 216,698 unknowns, compared with
+Crank–Nicolson at `dt = 1/480` after the fault is cleared (1–20 s; peak
+generator speed deviation 4.3e-4 pu):
+
+| method | max \|Δω\| (pu) | max \|Δv\| (pu) | wall time |
+|:--|--:|--:|--:|
+| backward Euler, `dt = 1/120` | 3.1e-4 | 6.8e-4 | 21.7 s |
+| Crank–Nicolson, `dt = 1/120` | 3.2e-5 | 2.9e-5 | 25.7 s |
+| Crank–Nicolson, `dt = 1/20` | 5.3e-4 | 8.9e-4 | 5.5 s |
+
+At the default step, backward Euler's speed error is about 70% of the swing
+itself; Crank–Nicolson is ten times more accurate at a similar cost. Larger
+Crank–Nicolson steps are cheaper but not more accurate than backward Euler.
+(Apple M4 Max, one thread; timings are indicative.)
+
+### Steps after events
+
+With Crank–Nicolson, `event_be_steps = n` makes the first `n` steps after each
+event backward-Euler steps, a common remedy for the oscillation CN can carry
+from a discontinuity. It is off by default: on the bundled cases (2-bus,
+IEEE 9, IEEE 39, ACTIVSg2000, ACTIVSg70k with faults) pure CN showed no such
+oscillation, and the BE steps only added error (on ACTIVSg2000 at
+`dt = 1/120`, two BE steps made the error 13× larger in the 0.1 s after each
+event and 2.5× larger elsewhere). Consider it for models with very stiff states
+driven by discontinuous inputs.
 
 The error after 0.5 s of a smooth transient (a governor setpoint step), against
 a very fine reference:
@@ -90,7 +128,9 @@ Crank–Nicolson stays closer to the fine-step reference.
 
 !!! note
     Crank–Nicolson cannot be combined with `limit_method` (TGOV1 valve limits),
-    because the limit equations are formulated for backward Euler.
+    because the limit equations are formulated for backward Euler. With limits
+    the default integrator is backward Euler; an explicit
+    `integrator = :crank_nicolson` raises an error.
 
 ## Newton: reuse and prediction
 

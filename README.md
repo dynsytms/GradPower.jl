@@ -27,7 +27,7 @@ call.
 - Read PSS/E `.raw` (network) and `.dyr` (dynamic) files; MATPOWER `.m` files
   for the static network.
 - Sparse Newton power flow on the resulting system.
-- Backward-Euler or Crank–Nicolson DAE integration through scheduled events:
+- Crank–Nicolson (default) or backward-Euler DAE integration through scheduled events:
   resistive/impedance bus faults, line trips (with circuit ids), generator
   trips (with their controllers), load trips and relative load steps.
 - Selective recording (`save_every`, `save_idxs`, `Float32`), step callbacks

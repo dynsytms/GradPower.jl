@@ -174,7 +174,8 @@ end
     GradPower.initialize_dynamics!(dp1, ps)
     GradPower.add_event!(ps, GradPower.ContingencyEvent(1, 0.02, 0.1, 0.2))
     tvec_ref, traj_ref = GradPower.integrate!(dp1, ps, 0.5; dt=1.0/120.0,
-                                                solver=:monolithic, newton_tol=1e-10)
+                                                solver=:monolithic, newton_tol=1e-10,
+                                                integrator=:backward_euler)
 
     for ev in ps.dynamic.events; GradPower.deactivate!(ev); end
     empty!(ps.dynamic.events)

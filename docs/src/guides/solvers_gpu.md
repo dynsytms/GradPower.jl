@@ -87,7 +87,9 @@ full trajectory. Device memory drops from 5.3 to 3.7 GiB, and the output from
 The GPU integrators support resistive bus faults (`ContingencyEvent` without
 `xfault`). If other events are registered (trips, load steps, impedance faults),
 they raise an `ArgumentError` rather than silently ignoring them; use the CPU
-integrators for those.
+integrators for those. The GPU integrators use backward Euler; to compare with
+a CPU run, pass `integrator = :backward_euler` to `integrate!` (its default is
+Crank–Nicolson).
 
 ## When is the GPU faster?
 

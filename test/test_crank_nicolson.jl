@@ -34,10 +34,51 @@ end
                                            limit_method = :active_set)
     end
 
-    @testset "default is backward Euler, unchanged" begin
+    @testset "default is Crank–Nicolson" begin
+        add_event!(ps, ContingencyEvent(4, 0.02, 0.05, 0.1))
         tv1, tr1 = _cn_run(dp, ps, z0, 0.2)
-        tv2, tr2 = _cn_run(dp, ps, z0, 0.2; integrator = :backward_euler)
+        tv2, tr2 = _cn_run(dp, ps, z0, 0.2; integrator = :crank_nicolson, event_be_steps = 0)
+        _, tr3 = _cn_run(dp, ps, z0, 0.2; integrator = :backward_euler)
         @test tv1 == tv2 && tr1 == tr2
+        @test tr1 != tr3
+        r = _cn_run(dp, ps, z0, 0.05; result = true)
+        @test r.metadata.integrator === :crank_nicolson && r.metadata.event_be_steps == 0
+        r = _cn_run(dp, ps, z0, 0.05; integrator = :backward_euler, event_be_steps = 3, result = true)
+        @test r.metadata.integrator === :backward_euler && r.metadata.event_be_steps == 0
+        @test_throws ArgumentError _cn_run(dp, ps, z0, 0.1; event_be_steps = -1)
+        empty!(ps.dynamic.events)
+    end
+
+    @testset "default falls back to backward Euler with limits" begin
+        @test GradPower._resolve_integrator(nothing) === :crank_nicolson
+        @test GradPower._resolve_integrator(nothing, :active_set) === :backward_euler
+        @test GradPower._resolve_integrator(:backward_euler, :none) === :backward_euler
+        @test_throws ArgumentError GradPower._resolve_integrator(:rk4)
+    end
+
+    @testset "event_be_steps: BE steps after each event, then CN" begin
+        add_event!(ps, ContingencyEvent(4, 0.02, 0.1, 0.2))
+        tf = 0.4; ke = (Int(round(0.1 * 120)), Int(round(0.2 * 120)))
+        _, trc = _cn_run(dp, ps, z0, tf; jacobian_reuse = false, predictor = false)
+        _, trb = _cn_run(dp, ps, z0, tf; jacobian_reuse = false, predictor = false,
+                         event_be_steps = 2)
+        _, tre = _cn_run(dp, ps, z0, tf; jacobian_reuse = false, predictor = false,
+                         integrator = :backward_euler)
+        @test trb[:, 1:ke[1]+1] == trc[:, 1:ke[1]+1]          # identical before the first event
+        @test maximum(abs.(trb[:, ke[1]+2] .- trc[:, ke[1]+2])) > 1e-6
+        # The step right after an event is a BE step from the re-solved state:
+        # rebuild it with a single BE solve and compare.
+        tr_pre = _cn_run(dp, ps, z0, ke[1] / 120; integrator = :crank_nicolson,
+                         jacobian_reuse = false, predictor = false, event_be_steps = 2)[2]
+        @test tr_pre[:, end] == trb[:, ke[1]+1]
+        # Many BE steps per event approach BE.
+        _, trm = _cn_run(dp, ps, z0, tf; jacobian_reuse = false, predictor = false,
+                         event_be_steps = 1000)
+        @test trm[:, ke[1]+2:end] ≈ tre[:, ke[1]+2:end] atol = 1e-9
+        # Modified Newton (refactorization on the coefficient change) agrees.
+        _, trr = _cn_run(dp, ps, z0, tf; event_be_steps = 2)
+        @test maximum(abs.(trr .- trb)) < 1e-8
+        empty!(ps.dynamic.events)
     end
 
     # A state off the equilibrium: 0.15 s into a pref-step transient.
@@ -131,12 +172,15 @@ end
         for m in 1:M, k in 1:zl.n, o in (0, 1, 7, 8)
             bl.p[m, Int(zl.par_ptr[k]) + o] *= 1 + 0.03 * (m - 1)
         end
-        tvb, trb = GradPower.integrate_batched!(bl, ps, 0.4; integrator = :crank_nicolson)
-        @test trb[1] != trb[M]
-        for m in 1:M
-            dp.zvec .= z0; dp.pvec .= bl.p[m, :]
-            tv, tr = integrate!(dp, ps, 0.4; integrator = :crank_nicolson)
-            @test tvb == tv && trb[m] == tr && bl.z[m, :] == tr[:, end]
+        for kw in ((; integrator = :crank_nicolson), (;), (; event_be_steps = 2))
+            bl.z .= permutedims(z0)
+            tvb, trb = GradPower.integrate_batched!(bl, ps, 0.4; kw...)
+            @test trb[1] != trb[M]
+            for m in 1:M
+                dp.zvec .= z0; dp.pvec .= bl.p[m, :]
+                tv, tr = integrate!(dp, ps, 0.4; kw...)
+                @test tvb == tv && trb[m] == tr && bl.z[m, :] == tr[:, end]
+            end
         end
         dp.pvec .= p0
         @test_throws ArgumentError GradPower.integrate_batched!(GradPower.BatchedLayout(dp, ps, 1),

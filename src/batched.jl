@@ -106,6 +106,7 @@ mutable struct _ScenarioWorkspace
     zpred::Vector{Float64}
     zanchor::Vector{Float64}   # Crank–Nicolson anchor z_k + h/2 f(z_k)
     fk::Vector{Float64}        # f(z_k) scratch for the anchor
+    be_left::Int               # backward-Euler steps left after the last event (CN only)
     u::Vector{Float64}
     p::Vector{Float64}
     f::Vector{Float64}
@@ -129,21 +130,24 @@ function _ScenarioWorkspace(bl::BatchedLayout, m::Int, J_template::SparseMatrixC
     J = copy(J_template)
     beuler_jac_batched!(J, z, u, p, dyn, ybus, L, dyn.diff_dim, dt)
     fact = Ref{Any}(ds_solver(linear_solver, J; tuned=true))
-    return _ScenarioWorkspace(z, copy(z), zeros(n), zeros(n), zeros(n), zeros(n),
+    return _ScenarioWorkspace(z, copy(z), zeros(n), zeros(n), zeros(n), zeros(n), 0,
                               u, p, zeros(n), zeros(n),
                               zeros(n), J, fact, JacobianReuse(jacobian_reuse), false)
 end
 
 # One implicit solve for scenario workspace `w`: a time step (dt > 0, with the
 # predictor) or the algebraic re-solve after an event (dt == 0). `integrator`
-# selects the step method (see `_cn_anchor!`).
+# selects the step method (see `_cn_anchor!`); a CN scenario takes
+# backward-Euler steps while `w.be_left > 0`, as in `integrate!`.
 function _solve_scenario!(w::_ScenarioWorkspace, ps::PowerSystem, dt::Float64,
                           tol::Float64, predictor::Bool,
                           integrator::Symbol=:backward_euler)
     copyto!(w.zold, w.z)
     anchor = w.zold
     h = dt
-    if dt > 0.0 && integrator === :crank_nicolson
+    cn_step = dt > 0.0 && integrator === :crank_nicolson && w.be_left == 0
+    dt > 0.0 && w.be_left > 0 && (w.be_left -= 1)
+    if cn_step
         dyn = ps.dynamic::PowerSystemDynamics
         _cn_anchor!(w.zanchor, w.fk, w.zold, w.u, w.p, dyn, (ps.network::Network).ybus_real,
                     dyn.layout::SimulationLayout, dt)
@@ -188,8 +192,8 @@ Integrate the `bl.M` scenarios of `bl` (each with its own initial state
 `ps`. Every scenario runs the same Newton solve as [`integrate!`](@ref) with
 `solver=:monolithic`, so a scenario's trajectory equals `integrate!` with the
 same `z`, `p` and options. Scenarios run on `Threads.nthreads()` threads when
-`threaded=true`. `integrator` is `:backward_euler` (default) or
-`:crank_nicolson`, as in `integrate!`. Returns `trajs[m]`, the `(sys_dim, nsteps+1)` trajectory of
+`threaded=true`. `integrator` (default Crank–Nicolson) and `event_be_steps`
+(default 0) are as in `integrate!`. Returns `trajs[m]`, the `(sys_dim, nsteps+1)` trajectory of
 scenario `m`; the final states are written back to `bl.z`.
 
 `save_every`, `save_idxs` and `save_eltype` select the stored output as in
@@ -208,9 +212,11 @@ function integrate_batched!(bl::BatchedLayout, ps::PowerSystem, tf::Float64;
                              save_idxs=Colon(),
                              save_eltype::Type{<:AbstractFloat}=Float64,
                              step_callback=nothing,
-                             integrator::Symbol=:backward_euler,
+                             integrator::Union{Nothing,Symbol}=nothing,
+                             event_be_steps::Integer=0,
                              result::Bool=false, scenario_ids=nothing)
-    _check_integrator(integrator)
+    integrator = _resolve_integrator(integrator)
+    n_event_be = integrator === :crank_nicolson ? _check_event_be_steps(event_be_steps) : 0
     dyn = ps.dynamic::PowerSystemDynamics
     L = dyn.layout::SimulationLayout
     ybus = (ps.network::Network).ybus_real
@@ -218,7 +224,8 @@ function integrate_batched!(bl::BatchedLayout, ps::PowerSystem, tf::Float64;
 
     nsteps, tvec = _time_grid(tf, dt)
     result_context = result ? _result_context(ps, save_idxs, M, scenario_ids, dt,
-        (; dt, requested_tf=tf, integrator, solver=:monolithic)) : nothing
+        (; dt, requested_tf=tf, integrator, event_be_steps=n_event_be,
+           solver=:monolithic)) : nothing
 
     events = dyn.events
     event_schedule = Tuple{Int,Int,Symbol}[]
@@ -305,6 +312,7 @@ function integrate_batched!(bl::BatchedLayout, ps::PowerSystem, tf::Float64;
             _mark_result_event!(result_context, k)
             _foreach_scenario(M, threaded) do m
                 ws[m].reuse.dt = NaN   # the equations changed
+                ws[m].be_left = n_event_be
                 ok[m] = _solve_scenario!(ws[m], ps, 0.0, newton_tol, predictor)
             end
             all(ok) || check_newton(false, tvec[k + 1],

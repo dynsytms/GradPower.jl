@@ -112,7 +112,7 @@ nominal frequency.
 
 ```julia
 integrate!(dp, sys, 5.0; dt = 1/240)                     # smaller step
-integrate!(dp, sys, 5.0; integrator = :crank_nicolson)   # 2nd-order method
+integrate!(dp, sys, 5.0; integrator = :backward_euler)   # 1st order, more damping
 integrate!(dp, sys, 5.0; solver = :schur)                # Schur-reduced Newton
 integrate!(dp, sys, 5.0; save_every = 4)                 # store every 4th step
 ```
