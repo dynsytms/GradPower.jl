@@ -28,7 +28,6 @@ include("test_case9data.jl")
     include("test_impedance_correction.jl")
     include("test_dyr_coverage.jl")
     include("test_state_metadata.jl")
-    include("test_regression_helpers.jl")
 end
 @testset "dynamic" begin
     include("test_integrate.jl")

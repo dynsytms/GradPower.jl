@@ -36,8 +36,7 @@ integrators are backward-Euler only.
 
 !!! note "Changed default"
     Before this release the default was backward Euler. Pass
-    `integrator = :backward_euler` to reproduce earlier results (the uqgrid
-    regression references, for example, were generated with it).
+    `integrator = :backward_euler` to reproduce earlier results.
 
 ### Accuracy at the default step
 
