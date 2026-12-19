@@ -15,6 +15,8 @@
         @test r.times == times
         @test r.status == [:success, :success]
         @test r.scenario_ids == [:a, :b]
+        @test r.metadata.integrator === :crank_nicolson
+        @test r.metadata.event_be_steps == 0
         @test getproperty.(r.events, :action) == [:fault_on, :fault_off]
         @test length(r.channels) == length(dp.zvec)
         for m in 1:M
@@ -22,11 +24,17 @@
         end
         c = first(filter(c -> c.model == :genrou && c.name == :w, r.channels))
         @test speed(r, 1; scenario=:b) == r.trajectories[2][c.index, :]
+        r_be = integrate(newgbl(), ps, tf; result=true, integrator=:backward_euler, event_be_steps=2)
+        @test r_be.metadata.integrator === :backward_euler
+        @test r_be.metadata.event_be_steps == 0
     end
     empty!(ps.dynamic.events)
     r = ext.integrate_gpu_shared_multi!(newgbl(), ps, tf, [4, 5], [0.1, 0.1], 2dt, 4dt;
-                                        result=true, scenario_ids=[:a, :b], save_every=2)
+                                        result=true, scenario_ids=[:a, :b], save_every=2,
+                                        event_be_steps=1)
     @test r isa SimulationResult
+    @test r.metadata.integrator === :crank_nicolson
+    @test r.metadata.event_be_steps == 1
     @test length(r.events) == 4
     @test Set(e.details.scenario for e in r.events) == Set([:a, :b])
     @test Set(e.details.bus for e in r.events) == Set([ps.buses[4].i, ps.buses[5].i])

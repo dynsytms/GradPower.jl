@@ -242,7 +242,7 @@ end
     # Trajectories of both exact GPU paths vs CPU full Newton
     z0 = copy(dp.zvec)
     add_event!(ps, GradPower.ContingencyEvent(4, 0.02, 0.1, 0.2))
-    _, tr_cpu = integrate!(dp, ps, 0.5; integrator = :backward_euler, jacobian_reuse = false, predictor = false)
+    _, tr_cpu = integrate!(dp, ps, 0.5; jacobian_reuse = false, predictor = false)
     for f in (ext.integrate_gpu_cudss!, ext.integrate_gpu_schur_cudss!)
         dp.zvec .= z0
         g1 = ext.GpuBatchedLayout(dp, ps, 1; linear_solver = ls)
@@ -263,7 +263,7 @@ end
     GradPower.initialize_dynamics!(dp, ps)
     z0 = copy(dp.zvec)
     add_event!(ps, GradPower.ContingencyEvent(7, 0.02, 0.1, 0.2))
-    _, tr_cpu = integrate!(dp, ps, 0.5; integrator = :backward_euler, jacobian_reuse = false, predictor = false)
+    _, tr_cpu = integrate!(dp, ps, 0.5; jacobian_reuse = false, predictor = false)
     dp.zvec .= z0
     g1 = ext.GpuBatchedLayout(dp, ps, 1; linear_solver = ls)
     _, tr = ext.integrate_gpu_cudss!(g1, ps, 0.5)
@@ -322,8 +322,7 @@ end
 
     # CPU batched reference
     bl = GradPower.BatchedLayout(dp, ps, 1)
-    tvec_cpu, trajs_cpu = GradPower.integrate_batched!(bl, ps, 1.0; dt=1.0/120.0,
-                                                        integrator=:backward_euler)
+    tvec_cpu, trajs_cpu = GradPower.integrate_batched!(bl, ps, 1.0; dt=1.0/120.0)
 
     for M in [1, 4]
         gbl = ext.GpuBatchedLayout(dp, ps, M; linear_solver = ls)
@@ -394,8 +393,7 @@ end
     GradPower.add_event!(ps, GradPower.ContingencyEvent(1, 0.02, 0.1, 0.2))
 
     bl = GradPower.BatchedLayout(dp, ps, 1)
-    tvec_cpu, trajs_cpu = GradPower.integrate_batched!(bl, ps, 1.0; dt=1.0/120.0,
-                                                        integrator=:backward_euler)
+    tvec_cpu, trajs_cpu = GradPower.integrate_batched!(bl, ps, 1.0; dt=1.0/120.0)
 
     for M in [1, 4]
         gbl = ext.GpuBatchedLayout(dp, ps, M; linear_solver = ls)
@@ -500,7 +498,7 @@ end
     M = 3
     refs = map(1:M) do m
         dp.zvec .= z0; dp.pvec .= scaled_p(m)
-        integrate!(dp, ps, 0.5; integrator = :backward_euler, jacobian_reuse = false, predictor = false, newton_tol = 1e-11)[2]
+        integrate!(dp, ps, 0.5; jacobian_reuse = false, predictor = false, newton_tol = 1e-11)[2]
     end
     dp.zvec .= z0; dp.pvec .= p0
 
@@ -647,6 +645,99 @@ end
                                               save_every = 5, save_eltype = Float32)
     @test tvs == tv[1:5:61] && all(eltype(r) == Float32 for r in red)
     @test maximum(maximum(abs.(Float64.(red[m]) .- Float32.(full[m][:, 1:5:61]))) for m in 1:M) < 1e-5
+end
+
+@testset "GPU Crank–Nicolson, Backward Euler, and event_be_steps ($(nameof(typeof(ls))))" for ls in GPU_SOLVERS
+    HAS_CUDA || return
+    ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
+
+    ps = from_psse(joinpath(@__DIR__, "..", "examples", "ieee9_v33.raw"),
+                   joinpath(@__DIR__, "..", "examples", "ieee9bus_gov.dyr"))
+    GradPower.build_network!(ps); GradPower.runpf!(ps)
+    dp = GradPower.DynamicProblem(ps)
+    GradPower.initialize_dynamics!(dp, ps)
+    z0 = copy(dp.zvec); p0 = copy(dp.pvec)
+
+    # Argument validation on all 4 GPU integrators
+    g1 = ext.GpuBatchedLayout(dp, ps, 1; linear_solver = ls)
+    for integ in (ext.integrate_gpu_cudss!, ext.integrate_gpu_schur_cudss!, ext.integrate_gpu_shared!)
+        @test_throws ArgumentError integ(g1, ps, 0.1; integrator = :rk4)
+        @test_throws ArgumentError integ(g1, ps, 0.1; event_be_steps = -1)
+    end
+    @test_throws ArgumentError ext.integrate_gpu_shared_multi!(g1, ps, 0.1, [4], [0.02], 0.05, 0.08; integrator = :rk4)
+    @test_throws ArgumentError ext.integrate_gpu_shared_multi!(g1, ps, 0.1, [4], [0.02], 0.05, 0.08; event_be_steps = -1)
+
+    # Fault trajectory parity vs CPU for :crank_nicolson (default), :backward_euler,
+    # and CN with event_be_steps = 2 across all 4 GPU integrators
+    add_event!(ps, GradPower.ContingencyEvent(4, 0.02, 0.1, 0.2))
+    tf = 0.5
+    cpu_ref(; kw...) = (dp.zvec .= z0; integrate!(dp, ps, tf; kw...)[2])
+    tr_cn    = cpu_ref(integrator = :crank_nicolson)
+    tr_be    = cpu_ref(integrator = :backward_euler)
+    tr_cn_be = cpu_ref(integrator = :crank_nicolson, event_be_steps = 2)
+    @test maximum(abs.(tr_cn .- tr_be)) > 1e-4
+
+    dp.zvec .= z0
+    newgbl(M) = ext.GpuBatchedLayout(dp, ps, M; linear_solver = ls)
+    for integ in (ext.integrate_gpu_cudss!, ext.integrate_gpu_schur_cudss!, ext.integrate_gpu_shared!)
+        _, tr_def = integ(newgbl(2), ps, tf)
+        _, tr_gcn = integ(newgbl(2), ps, tf; integrator = :crank_nicolson)
+        _, tr_gbe = integ(newgbl(2), ps, tf; integrator = :backward_euler)
+        _, tr_g2  = integ(newgbl(2), ps, tf; integrator = :crank_nicolson, event_be_steps = 2)
+        tol = integ === ext.integrate_gpu_shared! ? 1e-4 : 1e-6
+        for m in 1:2
+            @test maximum(abs.(tr_def[m] .- tr_cn)) < tol
+            @test maximum(abs.(tr_gcn[m] .- tr_cn)) < tol
+            @test maximum(abs.(tr_gbe[m] .- tr_be)) < tol
+            @test maximum(abs.(tr_g2[m]  .- tr_cn_be)) < tol
+        end
+    end
+
+    # integrate_gpu_shared_multi! with different fault buses: CN, BE, and event_be_steps=2
+    fault_buses = [4, 7]
+    rfaults = [0.02, 0.02]
+    cpu_multi = Dict{Symbol, Vector{Matrix{Float64}}}()
+    for (tag, kw) in ((:cn, (; integrator = :crank_nicolson)),
+                      (:be, (; integrator = :backward_euler)),
+                      (:cn_be2, (; integrator = :crank_nicolson, event_be_steps = 2)))
+        cpu_multi[tag] = map(1:2) do m
+            empty!(ps.dynamic.events)
+            add_event!(ps, GradPower.ContingencyEvent(fault_buses[m], rfaults[m], 0.1, 0.2))
+            dp.zvec .= z0
+            integrate!(dp, ps, tf; kw...)[2]
+        end
+    end
+    empty!(ps.dynamic.events)
+    dp.zvec .= z0
+    for (tag, kw) in ((:cn, (;)),
+                      (:be, (; integrator = :backward_euler)),
+                      (:cn_be2, (; integrator = :crank_nicolson, event_be_steps = 2)))
+        _, tr_m = ext.integrate_gpu_shared_multi!(newgbl(2), ps, tf, fault_buses, rfaults, 0.1, 0.2; kw...)
+        for m in 1:2
+            @test maximum(abs.(tr_m[m] .- cpu_multi[tag][m])) < 1e-4
+        end
+    end
+
+    # Convergence order on GPU: CN is 2nd order, BE is 1st order (smooth pref step)
+    ig = ps.dynamic.layout.ieesgo
+    for k in 1:ig.n
+        dp.pvec[Int(ig.par_ptr[k]) + 11] += 0.05
+    end
+    dp.zvec .= z0
+    zref = integrate!(dp, ps, 0.5; dt = 1/1920, integrator = :crank_nicolson)[2][:, end]
+    dp.zvec .= z0
+    function gpu_err(method, hh)
+        gb = ext.GpuBatchedLayout(dp, ps, 1; linear_solver = ls)
+        _, tr = ext.integrate_gpu_schur_cudss!(gb, ps, 0.5; dt = hh, integrator = method)
+        return maximum(abs.(tr[1][:, end] .- zref))
+    end
+    hs = (1/40, 1/80, 1/160)
+    ecn = [gpu_err(:crank_nicolson, hh) for hh in hs]
+    ebe = [gpu_err(:backward_euler, hh) for hh in hs]
+    @test all(3.5 .< ecn[1:2] ./ ecn[2:3] .< 4.6)
+    @test all(1.7 .< ebe[1:2] ./ ebe[2:3] .< 2.3)
+    @test ecn[end] < ebe[end] / 10
+    dp.pvec .= p0
 end
 
 end # @testset "gpu_backend"

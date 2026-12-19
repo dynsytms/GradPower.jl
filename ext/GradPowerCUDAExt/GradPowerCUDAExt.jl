@@ -1362,6 +1362,20 @@ end
     end
 end
 
+# Batched Crank–Nicolson anchor: zold[m, i] += (dt/2) * f(z_k)[m, i] on diff rows
+@kernel function cn_anchor_diff_batched_ka!(zold, f, diff_indices, @Const(c))
+    m, idx = @index(Global, NTuple)
+    @inbounds begin
+        i = diff_indices[idx]
+        zold[m, i] += c * f[m, i]
+    end
+end
+
+@kernel function cn_anchor_simple_batched_ka!(zold, f, @Const(c))
+    m, i = @index(Global, NTuple)
+    @inbounds zold[m, i] += c * f[m, i]
+end
+
 # -----------------------------------------------------------------------
 # GPU residual evaluation — batched (phase 14c D6)
 #
@@ -1597,6 +1611,34 @@ function _beuler_all_scenarios_gpu!(gbl::GpuBatchedLayout, dyn::GradPower.PowerS
         copyto!(gbl.f, CuMatrix(f_cpu))
     end
     return nothing
+end
+
+# Add (dt/2) * f(z_k) onto gbl.zold (which already holds z_k) on differential rows,
+# forming the Crank–Nicolson anchor a = z_k + (dt/2) f(z_k). Expects gbl.f = f(z_k).
+function _cn_anchor_add_gpu!(gbl::GpuBatchedLayout, dt::Float64)
+    c = 0.5 * dt
+    backend = CUDABackend()
+    if gbl.diff_indices !== nothing
+        nd = length(gbl.diff_indices)
+        if nd > 0
+            kernel = cn_anchor_diff_batched_ka!(backend)
+            kernel(gbl.zold, gbl.f, gbl.diff_indices, c; ndrange=(gbl.M, nd))
+            KernelAbstractions.synchronize(backend)
+        end
+    elseif gbl.diff_dim > 0
+        kernel = cn_anchor_simple_batched_ka!(backend)
+        kernel(gbl.zold, gbl.f, c; ndrange=(gbl.M, gbl.diff_dim))
+        KernelAbstractions.synchronize(backend)
+    end
+    return nothing
+end
+
+function _resolve_gpu_integrator(integrator::Union{Nothing,Symbol},
+                                 event_be_steps::Integer, dt::Float64)
+    m = GradPower._resolve_integrator(integrator)
+    use_cn = m === :crank_nicolson
+    n_be = GradPower._check_event_be_steps(event_be_steps)
+    return m, use_cn, use_cn ? n_be : 0, GradPower._step_coefficient(m, dt)
 end
 
 function _beuler_jac_all_scenarios_gpu!(gbl::GpuBatchedLayout, dyn::GradPower.PowerSystemDynamics,
@@ -2379,9 +2421,12 @@ function integrate_gpu_shared!(
     save_every::Integer = 1,
     save_idxs = Colon(),
     save_eltype::Type{<:AbstractFloat} = Float64,
+    integrator::Union{Nothing,Symbol} = nothing,
+    event_be_steps::Integer = 0,
     result::Bool = false,
     scenario_ids = nothing,
 )
+    integrator, use_cn, n_event_be, hstep = _resolve_gpu_integrator(integrator, event_be_steps, dt)
     dyn     = ps.dynamic::GradPower.PowerSystemDynamics
     GradPower._check_gpu_events(ps, "integrate_gpu_shared")
     L       = dyn.layout::GradPower.SimulationLayout
@@ -2390,7 +2435,7 @@ function integrate_gpu_shared!(
 
     nsteps, tvec = GradPower._time_grid(tf, dt)
     result_context = result ? GradPower._result_context(ps, save_idxs, M, scenario_ids, dt,
-        (; dt, requested_tf=tf, integrator=:backward_euler, solver=:gpu_shared)) : nothing
+        (; dt, requested_tf=tf, integrator, event_be_steps=n_event_be, solver=:gpu_shared)) : nothing
 
     events = dyn.events
     event_schedule = Tuple{Int,Int,Symbol}[]
@@ -2406,7 +2451,7 @@ function integrate_gpu_shared!(
 
     copyto!(gbl.zold, gbl.z)
 
-    _factor_shared_P_gpu!(gbl, dyn, L, dt)
+    _factor_shared_P_gpu!(gbl, dyn, L, hstep)
 
     sf_vr_l = 0
     sf_vi_l = 0
@@ -2416,10 +2461,10 @@ function integrate_gpu_shared!(
     end
 
     # Refactor P at the current state of scenario 1 when the step's dt
-    # differs from P's (dt=0 event re-solves) or when forced. P stays the
-    # fault-free Jacobian (the fault enters via Woodbury), so events are
-    # masked while factoring, and W/H⁻¹ are recomputed for the new P.
-    P_dt = Ref(dt)
+    # differs from P's (dt=0 event re-solves, or BE/CN switch) or when forced.
+    # P stays the fault-free Jacobian (the fault enters via Woodbury), so events
+    # are masked while factoring, and W/H⁻¹ are recomputed for the new P.
+    P_dt = Ref(hstep)
     refresh_P! = function (dt_step::Float64; force::Bool = false)
         (force || dt_step != P_dt[]) || return nothing
         status = Bool[ev.status for ev in events]
@@ -2434,12 +2479,18 @@ function integrate_gpu_shared!(
         return nothing
     end
 
+    be_left = 0
     try
     sched_idx = 1
     for k in 1:nsteps
+        cn_step = use_cn && be_left == 0
+        be_left > 0 && (be_left -= 1)
+        hk = cn_step ? hstep : dt
+        cn_step && _residual_all_scenarios_gpu!(gbl, dyn, L)
         copyto!(gbl.zold, gbl.z)
+        cn_step && _cn_anchor_add_gpu!(gbl, dt)
 
-        ok = _newton_step_shared_gpu!(gbl, dyn, L, dt, sf_vr_l, sf_vi_l, refresh_P!; tol = newton_tol)
+        ok = _newton_step_shared_gpu!(gbl, dyn, L, hk, sf_vr_l, sf_vi_l, refresh_P!; tol = newton_tol)
         GradPower.check_newton(ok, tvec[k + 1], "GPU shared time step")
 
         _record_gpu!(rec, gbl.z, k + 1)
@@ -2460,6 +2511,7 @@ function integrate_gpu_shared!(
 
         if any_event
             GradPower._mark_result_event!(result_context, k)
+            be_left = n_event_be
             copyto!(gbl.event_status, Bool[ev.status for ev in events])
             copyto!(gbl.zold, gbl.z)
             ok = _newton_step_shared_gpu!(gbl, dyn, L, 0.0, sf_vr_l, sf_vi_l, refresh_P!; tol = newton_tol)
@@ -2771,9 +2823,12 @@ function integrate_gpu_shared_multi!(
     save_every::Integer = 1,
     save_idxs = Colon(),
     save_eltype::Type{<:AbstractFloat} = Float64,
+    integrator::Union{Nothing,Symbol} = nothing,
+    event_be_steps::Integer = 0,
     result::Bool = false,
     scenario_ids = nothing,
 )
+    integrator, use_cn, n_event_be, hstep = _resolve_gpu_integrator(integrator, event_be_steps, dt)
     dyn     = ps.dynamic::GradPower.PowerSystemDynamics
     GradPower._check_gpu_events(ps, "integrate_gpu_shared_multi")
     L       = dyn.layout::GradPower.SimulationLayout
@@ -2786,7 +2841,7 @@ function integrate_gpu_shared_multi!(
     step_on  = Int(round(ton / dt))
     step_off = Int(round(toff / dt))
     result_context = result ? GradPower._result_context(ps, save_idxs, M, scenario_ids, dt,
-        (; dt, requested_tf=tf, integrator=:backward_euler, solver=:gpu_shared_multi);
+        (; dt, requested_tf=tf, integrator, event_be_steps=n_event_be, solver=:gpu_shared_multi);
         system_events=false) : nothing
     if result
         # This backend uses the explicit per-scenario faults, not dyn.events.
@@ -2807,7 +2862,7 @@ function integrate_gpu_shared_multi!(
     copyto!(gbl.zold, gbl.z)
 
     # Factor P at the initial (pre-fault) state
-    _factor_shared_P_gpu!(gbl, dyn, L, dt)
+    _factor_shared_P_gpu!(gbl, dyn, L, hstep)
 
     # Precompute per-scenario Woodbury columns
     _precompute_woodbury_multi_gpu!(gbl, fault_buses, rfaults)
@@ -2816,10 +2871,16 @@ function integrate_gpu_shared_multi!(
     # All faults start inactive
     fill!(gbl.sf_fault_active_gpu, false)
 
+    be_left = 0
     for k in 1:nsteps
+        cn_step = use_cn && be_left == 0
+        be_left > 0 && (be_left -= 1)
+        hk = cn_step ? hstep : dt
+        cn_step && _residual_all_scenarios_gpu!(gbl, dyn, L)
         copyto!(gbl.zold, gbl.z)
+        cn_step && _cn_anchor_add_gpu!(gbl, dt)
 
-        ok = _newton_step_shared_multi_gpu!(gbl, dyn, L, dt,
+        ok = _newton_step_shared_multi_gpu!(gbl, dyn, L, hk,
             fault_jac_vr_pos, fault_jac_vi_pos; tol=newton_tol)
         GradPower.check_newton(ok, tvec[k + 1], "GPU shared-multi time step")
 
@@ -2828,6 +2889,7 @@ function integrate_gpu_shared_multi!(
         # Event handling: all scenarios share the same ton/toff
         if k == step_on
             GradPower._mark_result_event!(result_context, k)
+            be_left = n_event_be
             fill!(gbl.sf_fault_active_gpu, true)
             copyto!(gbl.zold, gbl.z)
             ok = _newton_step_shared_multi_gpu!(gbl, dyn, L, 0.0,
@@ -2835,6 +2897,7 @@ function integrate_gpu_shared_multi!(
             GradPower.check_newton(ok, tvec[k + 1], "GPU shared-multi dt=0 event re-solve")
         elseif k == step_off
             GradPower._mark_result_event!(result_context, k)
+            be_left = n_event_be
             fill!(gbl.sf_fault_active_gpu, false)
             copyto!(gbl.zold, gbl.z)
             ok = _newton_step_shared_multi_gpu!(gbl, dyn, L, 0.0,
@@ -3139,11 +3202,13 @@ end
 """
     integrate_gpu_cudss!(gbl, ps, tf; dt=1/120, newton_tol=1e-10,
                          jacobian_reuse=true, predictor=true,
+                         integrator=nothing, event_be_steps=0,
                          save_every=1, save_idxs=:, save_eltype=Float64) -> (tvec, trajs)
 
 GPU-resident batched integration with cuDSS monolithic direct solve.
 Zero CPU↔GPU transfers in the Newton loop.
 
+`integrator` (default `:crank_nicolson`, or `:backward_euler`), `event_be_steps`,
 `jacobian_reuse` and `predictor` have the meaning of `GradPower.integrate!`
 (modified Newton, linear predictor). The refactorization decision is shared by
 all scenarios of the batch. Set both to `false` for full Newton.
@@ -3163,9 +3228,12 @@ function integrate_gpu_cudss!(
     save_every::Integer = 1,
     save_idxs = Colon(),
     save_eltype::Type{<:AbstractFloat} = Float64,
+    integrator::Union{Nothing,Symbol} = nothing,
+    event_be_steps::Integer = 0,
     result::Bool = false,
     scenario_ids = nothing,
 )
+    integrator, use_cn, n_event_be, hstep = _resolve_gpu_integrator(integrator, event_be_steps, dt)
     dyn     = ps.dynamic::GradPower.PowerSystemDynamics
     GradPower._check_gpu_events(ps, "integrate_gpu_cudss")
     L       = dyn.layout::GradPower.SimulationLayout
@@ -3174,7 +3242,7 @@ function integrate_gpu_cudss!(
 
     nsteps, tvec = GradPower._time_grid(tf, dt)
     result_context = result ? GradPower._result_context(ps, save_idxs, M, scenario_ids, dt,
-        (; dt, requested_tf=tf, integrator=:backward_euler, solver=:gpu_cudss)) : nothing
+        (; dt, requested_tf=tf, integrator, event_be_steps=n_event_be, solver=:gpu_cudss)) : nothing
 
     events = dyn.events
     event_schedule = Tuple{Int,Int,Symbol}[]
@@ -3196,18 +3264,24 @@ function integrate_gpu_cudss!(
     zstart = jacobian_reuse ? similar(gbl.z) : nothing  # full-Newton retry start
     zprev = predictor ? similar(gbl.z) : nothing        # z_{k-1}
     have_prev = false
+    be_left = 0
 
     try
     sched_idx = 1
     for k in 1:nsteps
+        cn_step = use_cn && be_left == 0
+        be_left > 0 && (be_left -= 1)
+        hk = cn_step ? hstep : dt
+        cn_step && _residual_all_scenarios_gpu!(gbl, dyn, L)
         copyto!(gbl.zold, gbl.z)
-        # Initial guess 2 z_k - z_{k-1} (not across events); zold stays z_k.
+        # Initial guess 2 z_k - z_{k-1} (not across events); zold holds z_k then anchor.
         if predictor
             have_prev && (gbl.z .= 2.0 .* gbl.zold .- zprev)
             copyto!(zprev, gbl.zold)
         end
+        cn_step && _cn_anchor_add_gpu!(gbl, dt)
 
-        ok = _newton_step_cudss_gpu!(gbl, dyn, L, dt; tol = newton_tol,
+        ok = _newton_step_cudss_gpu!(gbl, dyn, L, hk; tol = newton_tol,
                                      reuse = reuse, zstart = zstart)
         GradPower.check_newton(ok, tvec[k + 1], "GPU cuDSS time step")
         have_prev = true
@@ -3232,6 +3306,7 @@ function integrate_gpu_cudss!(
             # trajectory is not smooth across the event.
             reuse.dt = NaN
             have_prev = false
+            be_left = n_event_be
             copyto!(gbl.event_status, Bool[ev.status for ev in events])
             copyto!(gbl.zold, gbl.z)
             ok = _newton_step_cudss_gpu!(gbl, dyn, L, 0.0; tol = newton_tol,
@@ -3254,12 +3329,13 @@ end
 
 """
     integrate_gpu_schur_cudss!(gbl, ps, tf; dt=1/120, newton_tol=1e-10,
-                               jacobian_reuse=true, predictor=true)
+                               jacobian_reuse=true, predictor=true,
+                               integrator=nothing, event_be_steps=0)
 
 GPU-resident batched integration using Schur-complement reduction.
-A_k factored via cuBLAS batched, S solved via cuDSS. `jacobian_reuse`,
-`predictor` and the output options (`save_every`, `save_idxs`, `save_eltype`)
-as in [`integrate_gpu_cudss!`](@ref).
+A_k factored via cuBLAS batched, S solved via cuDSS. `integrator`,
+`event_be_steps`, `jacobian_reuse`, `predictor` and the output options
+(`save_every`, `save_idxs`, `save_eltype`) as in [`integrate_gpu_cudss!`](@ref).
 """
 function integrate_gpu_schur_cudss!(
     gbl::GpuBatchedLayout,
@@ -3272,9 +3348,12 @@ function integrate_gpu_schur_cudss!(
     save_every::Integer = 1,
     save_idxs = Colon(),
     save_eltype::Type{<:AbstractFloat} = Float64,
+    integrator::Union{Nothing,Symbol} = nothing,
+    event_be_steps::Integer = 0,
     result::Bool = false,
     scenario_ids = nothing,
 )
+    integrator, use_cn, n_event_be, hstep = _resolve_gpu_integrator(integrator, event_be_steps, dt)
     dyn     = ps.dynamic::GradPower.PowerSystemDynamics
     GradPower._check_gpu_events(ps, "integrate_gpu_schur_cudss")
     L       = dyn.layout::GradPower.SimulationLayout
@@ -3283,7 +3362,7 @@ function integrate_gpu_schur_cudss!(
 
     nsteps, tvec = GradPower._time_grid(tf, dt)
     result_context = result ? GradPower._result_context(ps, save_idxs, M, scenario_ids, dt,
-        (; dt, requested_tf=tf, integrator=:backward_euler, solver=:gpu_schur_cudss)) : nothing
+        (; dt, requested_tf=tf, integrator, event_be_steps=n_event_be, solver=:gpu_schur_cudss)) : nothing
 
     events = dyn.events
     event_schedule = Tuple{Int,Int,Symbol}[]
@@ -3305,18 +3384,24 @@ function integrate_gpu_schur_cudss!(
     zstart = jacobian_reuse ? similar(gbl.z) : nothing  # full-Newton retry start
     zprev = predictor ? similar(gbl.z) : nothing        # z_{k-1}
     have_prev = false
+    be_left = 0
 
     try
     sched_idx = 1
     for k in 1:nsteps
+        cn_step = use_cn && be_left == 0
+        be_left > 0 && (be_left -= 1)
+        hk = cn_step ? hstep : dt
+        cn_step && _residual_all_scenarios_gpu!(gbl, dyn, L)
         copyto!(gbl.zold, gbl.z)
-        # Initial guess 2 z_k - z_{k-1} (not across events); zold stays z_k.
+        # Initial guess 2 z_k - z_{k-1} (not across events); zold holds z_k then anchor.
         if predictor
             have_prev && (gbl.z .= 2.0 .* gbl.zold .- zprev)
             copyto!(zprev, gbl.zold)
         end
+        cn_step && _cn_anchor_add_gpu!(gbl, dt)
 
-        ok = _newton_step_schur_cudss_gpu!(gbl, dyn, L, dt; tol = newton_tol,
+        ok = _newton_step_schur_cudss_gpu!(gbl, dyn, L, hk; tol = newton_tol,
                                            reuse = reuse, zstart = zstart)
         GradPower.check_newton(ok, tvec[k + 1], "GPU Schur time step")
         have_prev = true
@@ -3341,6 +3426,7 @@ function integrate_gpu_schur_cudss!(
             # trajectory is not smooth across the event.
             reuse.dt = NaN
             have_prev = false
+            be_left = n_event_be
             copyto!(gbl.event_status, Bool[ev.status for ev in events])
             copyto!(gbl.zold, gbl.z)
             ok = _newton_step_schur_cudss_gpu!(gbl, dyn, L, 0.0; tol = newton_tol,
