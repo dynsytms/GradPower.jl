@@ -25,7 +25,8 @@ artifacts/
 /*.dyr
 /*.npz
 
-# Regression / verification runners (tracked under test/regression/ and scripts/)
+# Regression / verification runners. test/regression/ (the uqgrid comparisons)
+# is local only and never committed.
 regression/
 verify/
 refs/
