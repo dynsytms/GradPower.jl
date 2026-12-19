@@ -557,6 +557,19 @@ end
 _check_integrator(m::Symbol) = m === :backward_euler || m === :crank_nicolson ||
     throw(ArgumentError("integrator must be :backward_euler or :crank_nicolson, got :$m"))
 
+# `integrator = nothing` (the default) is Crank–Nicolson, or backward Euler
+# when dynamic limits are on (their equations are backward-Euler).
+function _resolve_integrator(m::Union{Nothing,Symbol}, limit_method::Symbol=:none)
+    m === nothing && return limit_method === :none ? :crank_nicolson : :backward_euler
+    _check_integrator(m)
+    return m
+end
+
+function _check_event_be_steps(n::Integer)
+    n >= 0 || throw(ArgumentError("event_be_steps must be >= 0, got $n"))
+    return Int(n)
+end
+
 _step_coefficient(m::Symbol, h::Float64) = m === :crank_nicolson ? 0.5 * h : h
 
 """
@@ -592,12 +605,17 @@ end
 
 Integration of the DAE from `dp.zvec` to `tf` with fixed step `dt`.
 
-`integrator = :backward_euler` (default) or `:crank_nicolson` (trapezoidal
-rule on the differential equations, `z_{k+1} = z_k + dt/2 (f(z_{k+1}) +
-f(z_k))`, algebraic equations enforced at `t_{k+1}`; second order away from
-events). Events and their `dt = 0` algebraic re-solves are the same for both;
-a CN step after an event starts from the re-solved state. CN is not available
-with `limit_method != :none` (the limit equations are backward-Euler).
+`integrator = :crank_nicolson` (trapezoidal rule on the differential
+equations, `z_{k+1} = z_k + dt/2 (f(z_{k+1}) + f(z_k))`, algebraic equations
+enforced at `t_{k+1}`; second order) or `:backward_euler` (first order,
+strongly damping). The default `integrator = nothing` is Crank–Nicolson, or
+backward Euler when `limit_method != :none` (the limit equations are
+backward-Euler; an explicit `:crank_nicolson` with limits is an error).
+Events and their `dt = 0` algebraic re-solves are the same for both. With
+Crank–Nicolson, `event_be_steps = n` (default 0) makes the first `n` steps
+after each event backward-Euler steps. They damp the numerical oscillation CN
+can carry from a discontinuity in stiff states, at some loss of accuracy; a
+fixed number of first-order steps per event keeps the method second order.
 
 `jacobian_reuse=true` keeps the Jacobian factorization across Newton
 iterations and time steps (modified Newton) and refactors only when
@@ -660,13 +678,15 @@ function integrate!(
     save_idxs=Colon(),
     save_eltype::Type{<:AbstractFloat}=Float64,
     step_callback=nothing,
-    integrator::Symbol=:backward_euler,
+    integrator::Union{Nothing,Symbol}=nothing,
+    event_be_steps::Integer=0,
     stop_condition=nothing,
     result::Bool=false,
     scenario_ids=nothing,
 )
     # NOTE: Assumes initialize_dynamics!(dp, ps) has been called.
-    _check_integrator(integrator)
+    integrator = _resolve_integrator(integrator, limit_method)
+    n_event_be = _check_event_be_steps(event_be_steps)
     integrator === :crank_nicolson && limit_method !== :none &&
         throw(ArgumentError("integrator=:crank_nicolson does not support limit_method=:$limit_method " *
                             "(the limit equations are backward-Euler)"))
@@ -676,7 +696,8 @@ function integrate!(
     # calculate number of steps
     nsteps, tvec = _time_grid(tf, dt)
     result_context = result ? _result_context(ps, save_idxs, 1, scenario_ids, dt,
-        (; dt, requested_tf=tf, integrator, solver)) : nothing
+        (; dt, requested_tf=tf, integrator, event_be_steps=use_cn ? n_event_be : 0,
+           solver)) : nothing
     limit_event_start = limit_events === nothing ? 0 : length(limit_events)
 
     # retrieve events — build sorted schedule of (step, event_index, action)
@@ -784,12 +805,20 @@ function integrate!(
     # error, so repeated integrations of the same `ps` are independent.
     saved = _snapshot_event_state(ps)
     kstop = 0      # grid step of an early stop (0 = ran to tf)
+    be_left = 0    # remaining backward-Euler steps after the last event (CN only)
 
     try
     # time loop
     sched_idx = 1  # pointer into sorted event_schedule
     for k in 1:nsteps
         verbose && println("Time-stepping. t = $(tvec[k]) s.")
+        # A CN run takes backward-Euler steps right after events. The change
+        # of the step coefficient forces a refactorization through
+        # `JacobianReuse` (its `dt` no longer matches).
+        cn_step = use_cn && be_left == 0
+        be_left > 0 && (be_left -= 1)
+        hk = cn_step ? hstep : dt
+        anchor = cn_step ? zanchor : zold
         # Initial guess: linear extrapolation from the last two states.
         # `zold` stays the backward-Euler anchor z_k.
         zguess = zold
@@ -800,14 +829,14 @@ function integrate!(
             end
         end
         use_predictor && copyto!(zprev, zold)
-        use_cn && _cn_anchor!(zanchor, fk, zold, dp.uvec, dp.pvec, dyn_,
-                              (ps.network::Network).ybus_real, L_, dt)
+        cn_step && _cn_anchor!(zanchor, fk, zold, dp.uvec, dp.pvec, dyn_,
+                               (ps.network::Network).ybus_real, L_, dt)
         if use_schur
-            success = newton_step_schur!(zguess, f0, J0, sw, zanchor, dp.uvec, dp.pvec, ps, hstep, verbose=verbose, tol=ftol, zwork=zwork, log=log, newton_norm=newton_norm, reuse=reuse)
+            success = newton_step_schur!(zguess, f0, J0, sw, anchor, dp.uvec, dp.pvec, ps, hk, verbose=verbose, tol=ftol, zwork=zwork, log=log, newton_norm=newton_norm, reuse=reuse)
         elseif use_schur_gmres
-            success = newton_step_schur_gmres!(zguess, f0, J0, gsw, zanchor, dp.uvec, dp.pvec, ps, hstep, verbose=verbose, tol=ftol, zwork=zwork, log=log, newton_norm=newton_norm)
+            success = newton_step_schur_gmres!(zguess, f0, J0, gsw, anchor, dp.uvec, dp.pvec, ps, hk, verbose=verbose, tol=ftol, zwork=zwork, log=log, newton_norm=newton_norm)
         else
-            success = newton_step!(zguess, f0, J0, fact, zanchor, dp.uvec, dp.pvec, ps, hstep, verbose=verbose, tol=ftol, dx=dx_buf, zwork=zwork, log=log, newton_norm=newton_norm, limits=limit_workspace, reuse=reuse)
+            success = newton_step!(zguess, f0, J0, fact, anchor, dp.uvec, dp.pvec, ps, hk, verbose=verbose, tol=ftol, dx=dx_buf, zwork=zwork, log=log, newton_norm=newton_norm, limits=limit_workspace, reuse=reuse)
         end
         check_newton(success, tvec[k+1], "time step (solver=$solver, limit_method=$limit_method)")
         zguess === zold || copyto!(zold, zguess)
@@ -870,6 +899,7 @@ function integrate!(
             # stale, and the trajectory is not smooth across the event.
             reuse.dt = NaN
             have_prev = false
+            be_left = use_cn ? n_event_be : 0
             if use_schur
                 success = newton_step_schur!(zold, f0, J0, sw, zold, dp.uvec, dp.pvec, ps, 0.0, verbose=verbose, tol=ftol, zwork=zwork, log=log, newton_norm=newton_norm, reuse=reuse)
             elseif use_schur_gmres

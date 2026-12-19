@@ -186,7 +186,9 @@ function build_state_manifest(ps::GradPower.PowerSystem)
         dtype = device.dtype
         bus_internal = dyn.map.bus[device_index]
         bus_external = ps.buses[bus_internal].i
-        id = hasproperty(dtype, :id) ? GradPower._normalize_id(getproperty(dtype, :id)) : ""
+        # StaticGenerator has no id; uqgrid names it static@<internal bus, 0-based>.
+        id = dtype isa GradPower.StaticGenerator ? "static@$(bus_internal - 1)" :
+             hasproperty(dtype, :id) ? GradPower._normalize_id(getproperty(dtype, :id)) : ""
         model = lowercase(get_device_name(dtype))
         for (offset, name) in enumerate(get_diff_names(dtype))
             push!(manifest, Dict("index" => device.diff_ptr + offset - 1,
@@ -330,7 +332,8 @@ function run_reference_regression(case, raw, dyr, reference_name;
                                   tend::Float64, zipload_alpha::Float64,
                                   tolerance::Float64, legacy_rows=nothing,
                                   event_mask_steps::Int=0,
-                                  add_static_gen_stubs::Bool=true)
+                                  add_static_gen_stubs::Bool=true,
+                                  integrate_kwargs=(;))
     reference_path = frozen_ref(reference_name)
     reference = load_reference(reference_path)
     history = reference.arrays["history"]
@@ -342,7 +345,9 @@ function run_reference_regression(case, raw, dyr, reference_name;
         add_static_gen_stubs=add_static_gen_stubs,
     )
     initial = copy(dp_flat.zvec)
-    _, flat = GradPower.integrate!(dp_flat, ps_flat, min(1.0, tend); dt=dt, verbose=false)
+    # The uqgrid references were generated with backward Euler.
+    _, flat = GradPower.integrate!(dp_flat, ps_flat, min(1.0, tend); dt=dt, verbose=false,
+                                   integrator=:backward_euler)
     flat_line_drift = maximum(abs, flat .- initial)
 
     ps, dp = setup_regression_case(
@@ -354,7 +359,8 @@ function run_reference_regression(case, raw, dyr, reference_name;
     fault_bus == 0 && error("fault bus $fault_bus_external is not present")
     GradPower.add_event!(ps, GradPower.ContingencyEvent(fault_bus, rfault, ton, toff))
     started = time()
-    tvec, trajectory = GradPower.integrate!(dp, ps, tend; dt=dt, verbose=false)
+    tvec, trajectory = GradPower.integrate!(dp, ps, tend; dt=dt, verbose=false,
+                                            integrator=:backward_euler, integrate_kwargs...)
     wallclock = time() - started
 
     rows = comparison_rows(ps, reference; legacy_rows=legacy_rows)
