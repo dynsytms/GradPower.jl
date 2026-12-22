@@ -32,7 +32,8 @@ tolerance at each converged step.
 
 When dynamic limits are on (`limit_method != :none`), the default switches to
 backward Euler, because the limit equations are formulated for it. The GPU
-integrators are backward-Euler only.
+integrators accept the same `integrator` and `event_be_steps` options and
+default to Crank–Nicolson as well.
 
 !!! note "Changed default"
     Before this release the default was backward Euler. Pass
