@@ -99,6 +99,8 @@ function sample_index(root)
     first_shard = Dict{String,String}()
     for f in shard_files(root)
         h5open(joinpath(root, f), "r") do fid
+            haskey(attributes(fid), "n_samples") ||
+                error("$(joinpath(root, f)) has no n_samples attribute: the run that wrote it did not finish")
             case = read(attributes(fid)["case_name"])
             get!(first_shard, case, f)
             haskey(fid, "samples") || return

@@ -94,15 +94,17 @@ const DEVICE_NAME = CLI_OPTS["device"]
 const SIMULATES = !isempty(ARGS) && isempty(CLI_FLAGS)
 
 # The GPU packages are loaded at top level, and only when a device will be used.
+# They are imported, not `using`'d: their exported names are not needed here, and
+# CUDA exports `attributes`, which would make HDF5's `attributes` ambiguous.
 if SIMULATES && DEVICE_NAME == "cuda"
-    using CUDA
-    Base.identify_package("CUDSS") === nothing || @eval using CUDSS
-    Base.identify_package("SparseDirectSolver") === nothing || @eval using SparseDirectSolver
+    import CUDA
+    Base.identify_package("CUDSS") === nothing || @eval import CUDSS
+    Base.identify_package("SparseDirectSolver") === nothing || @eval import SparseDirectSolver
 elseif SIMULATES && DEVICE_NAME == "oneapi"
-    using oneAPI
-    using SparseDirectSolver
+    import oneAPI
+    import SparseDirectSolver
 elseif SIMULATES && DEVICE_NAME == "ka-cpu"
-    using SparseDirectSolver
+    import SparseDirectSolver
 end
 
 function device_solver(name::AbstractString)

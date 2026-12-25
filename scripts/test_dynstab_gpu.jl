@@ -10,11 +10,12 @@
 
 using Test
 using GradPower
-using SparseDirectSolver
+import SparseDirectSolver
 
+# imported, not `using`'d: CUDA exports `attributes`, which clashes with HDF5's
 const TEST_DEVICE = get(ENV, "DYNSTAB_TEST_DEVICE", "ka-cpu")
-TEST_DEVICE == "cuda" && @eval using CUDA
-TEST_DEVICE == "oneapi" && @eval using oneAPI
+TEST_DEVICE == "cuda" && @eval import CUDA
+TEST_DEVICE == "oneapi" && @eval import oneAPI
 
 include(joinpath(@__DIR__, "dynstab_io.jl"))
 include(joinpath(@__DIR__, "dynstab_gpu.jl"))
