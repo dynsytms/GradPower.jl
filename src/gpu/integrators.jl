@@ -34,14 +34,14 @@ function _newton_step_shared_gpu!(
     refresh_P!(dt)
 
     for iter in 1:itermax
-        _beuler_all_scenarios_gpu!(gbl, dyn, L, dt)
+        @_gpu_phase "residual" _beuler_all_scenarios_gpu!(gbl, dyn, L, dt)
 
-        norm_f = norm(f_flat)
+        norm_f = @_gpu_phase "convergence norm" norm(f_flat)
         norm_f < tol_l2 && return true
         norm_f > SHARED_P_RHO * norm_prev && refresh_P!(dt; force = true)
         norm_prev = norm_f
 
-        _beuler_jac_all_scenarios_gpu!(gbl, dyn, L, dt)
+        @_gpu_phase "Jacobian" _beuler_jac_all_scenarios_gpu!(gbl, dyn, L, dt)
         _schur_extract_and_factor_gpu!(gbl)
 
         for (g, glu) in enumerate(gbl.schur_batched_lus)
@@ -50,9 +50,10 @@ function _newton_step_shared_gpu!(
             kernel_fw = schur_gather_fwk_fused_ka!(backend)
             kernel_fw(fwk, gbl.f, gbl.schur_w_start_gpu[g], wk, M; ndrange=(M, nc))
             KernelAbstractions.synchronize(backend)
-            _batched_lu_solve!(backend, glu.A_packed, fwk, glu.ipiv, wk)
+            @_gpu_phase "cluster blocks: LU solve" _batched_lu_solve!(backend, glu.A_packed, fwk, glu.ipiv, wk)
         end
 
+        @_gpu_phase "reduced right-hand side" begin
         kernel_rhs = schur_gather_rhs_batched_ka!(backend)
         kernel_rhs(gbl.schur_rhs_batched, gbl.f, gbl.reduced_idx_gpu;
                    ndrange=(n_red, M))
@@ -70,9 +71,10 @@ function _newton_step_shared_gpu!(
         KernelAbstractions.synchronize(backend)
 
         gbl.schur_rhs_batched .*= -1.0
+        end
 
         copyto!(gbl.sf_P_rhs, gbl.schur_rhs_batched)
-        ds_execute!("solve", gbl.sf_P_solver, gbl.sf_P_sol, gbl.sf_P_rhs; asynchronous=false)
+        @_gpu_phase "sparse solve" ds_execute!("solve", gbl.sf_P_solver, gbl.sf_P_sol, gbl.sf_P_rhs; asynchronous=false)
 
         if gbl.sf_woodbury_active[]
             k1 = woodbury_dots_ka!(backend)
@@ -85,6 +87,7 @@ function _newton_step_shared_gpu!(
             KernelAbstractions.synchronize(backend)
         end
 
+        @_gpu_phase "back-substitution" begin
         kernel_dv = schur_scatter_dv_batched_ka!(backend)
         kernel_dv(gbl.z, gbl.sf_P_sol, gbl.reduced_idx_gpu; ndrange=(n_red, M))
         KernelAbstractions.synchronize(backend)
@@ -97,6 +100,7 @@ function _newton_step_shared_gpu!(
                       wk, M; ndrange=(M, nc))
         end
         KernelAbstractions.synchronize(backend)
+        end
     end
 
     return false
@@ -152,7 +156,7 @@ function integrate_gpu_shared!(
 
     backend = gbl.backend
     rec = GpuRecorder(backend, sys_dim, M, nsteps, save_idxs, save_every, save_eltype)
-    _record_gpu!(rec, gbl.z, 1)
+    @_gpu_phase "recorder" _record_gpu!(rec, gbl.z, 1)
 
     copyto!(gbl.zold, gbl.z)
 
@@ -198,7 +202,7 @@ function integrate_gpu_shared!(
         ok = _newton_step_shared_gpu!(gbl, dyn, L, hk, sf_vr_l, sf_vi_l, refresh_P!; tol = newton_tol)
         check_newton(ok, tvec[k + 1], "GPU shared time step")
 
-        _record_gpu!(rec, gbl.z, k + 1)
+        @_gpu_phase "recorder" _record_gpu!(rec, gbl.z, k + 1)
 
         any_event = false
         while sched_idx <= length(event_schedule) && event_schedule[sched_idx][1] == k
@@ -257,7 +261,7 @@ function _newton_step_shared_multi_gpu!(
 
     for iter in 1:itermax
         # 1. Residual + backward Euler
-        _beuler_all_scenarios_gpu!(gbl, dyn, L, dt)
+        @_gpu_phase "residual" _beuler_all_scenarios_gpu!(gbl, dyn, L, dt)
         # Apply per-scenario fault to residual
         kernel_ev = events_fun_per_scenario_ka!(backend)
         kernel_ev(gbl.f, gbl.z, gbl.sf_fault_bus_gpu, gbl.sf_fault_rfault_gpu,
@@ -265,13 +269,13 @@ function _newton_step_shared_multi_gpu!(
         KernelAbstractions.synchronize(backend)
 
         # 2. Convergence
-        norm_f = norm(f_flat)
+        norm_f = @_gpu_phase "convergence norm" norm(f_flat)
         norm_f < tol_l2 && return true
         exact |= norm_f > SHARED_P_RHO * norm_prev
         norm_prev = norm_f
 
         # 3. Jacobian + backward Euler
-        _beuler_jac_all_scenarios_gpu!(gbl, dyn, L, dt)
+        @_gpu_phase "Jacobian" _beuler_jac_all_scenarios_gpu!(gbl, dyn, L, dt)
         # Apply per-scenario fault to Jacobian
         kernel_ej = events_jac_per_scenario_ka!(backend)
         kernel_ej(gbl.J_nzval, gbl.sf_fault_rfault_gpu, gbl.sf_fault_active_gpu,
@@ -288,10 +292,11 @@ function _newton_step_shared_multi_gpu!(
             kernel_fw = schur_gather_fwk_fused_ka!(backend)
             kernel_fw(fwk, gbl.f, gbl.schur_w_start_gpu[g], wk, M; ndrange=(M, nc))
             KernelAbstractions.synchronize(backend)
-            _batched_lu_solve!(backend, glu.A_packed, fwk, glu.ipiv, wk)
+            @_gpu_phase "cluster blocks: LU solve" _batched_lu_solve!(backend, glu.A_packed, fwk, glu.ipiv, wk)
         end
 
         # 5b. Gather reduced RHS
+        @_gpu_phase "reduced right-hand side" begin
         kernel_rhs = schur_gather_rhs_batched_ka!(backend)
         kernel_rhs(gbl.schur_rhs_batched, gbl.f, gbl.reduced_idx_gpu;
                    ndrange=(n_red, M))
@@ -311,21 +316,24 @@ function _newton_step_shared_multi_gpu!(
 
         # 5d. Negate
         gbl.schur_rhs_batched .*= -1.0
+        end
 
         if exact
             # 5e'. Exact per-scenario S (fault terms are already in J_nzval)
+            @_gpu_phase "reduced matrix assembly" begin
             _schur_assemble_S_batched_gpu!(gbl)
             kernel_csr = schur_csc_to_csr_batched_ka!(backend)
             kernel_csr(gbl.S_csr_nzval_batched, gbl.S_nzval_batched, gbl.csc_to_csr_perm_S;
                        ndrange=(gbl.S_nnz, M))
             KernelAbstractions.synchronize(backend)
-            _factor_chunks!(gbl.cudss_S_solver_batched)
-            _execute_chunks!("solve", gbl.cudss_S_solver_batched)
+            end
+            @_gpu_phase "sparse factorization" _factor_chunks!(gbl.cudss_S_solver_batched)
+            @_gpu_phase "sparse solve" _execute_chunks!("solve", gbl.cudss_S_solver_batched)
             dv = gbl.S_sol_buf
         else
             # 5e. Multi-RHS solve with frozen P
             copyto!(gbl.sf_P_rhs, gbl.schur_rhs_batched)
-            ds_execute!("solve", gbl.sf_P_solver, gbl.sf_P_sol, gbl.sf_P_rhs; asynchronous=false)
+            @_gpu_phase "sparse solve" ds_execute!("solve", gbl.sf_P_solver, gbl.sf_P_sol, gbl.sf_P_rhs; asynchronous=false)
 
             # Per-scenario Woodbury correction
             k1 = woodbury_dots_multi_ka!(backend)
@@ -341,6 +349,7 @@ function _newton_step_shared_multi_gpu!(
         end
 
         # 5f. Scatter dv
+        @_gpu_phase "back-substitution" begin
         kernel_dv = schur_scatter_dv_batched_ka!(backend)
         kernel_dv(gbl.z, dv, gbl.reduced_idx_gpu; ndrange=(n_red, M))
         KernelAbstractions.synchronize(backend)
@@ -354,6 +363,7 @@ function _newton_step_shared_multi_gpu!(
                       wk, M; ndrange=(M, nc))
         end
         KernelAbstractions.synchronize(backend)
+        end
     end
 
     return false
@@ -417,7 +427,7 @@ function integrate_gpu_shared_multi!(
 
     backend = gbl.backend
     rec = GpuRecorder(backend, sys_dim, M, nsteps, save_idxs, save_every, save_eltype)
-    _record_gpu!(rec, gbl.z, 1)
+    @_gpu_phase "recorder" _record_gpu!(rec, gbl.z, 1)
 
     copyto!(gbl.zold, gbl.z)
 
@@ -444,7 +454,7 @@ function integrate_gpu_shared_multi!(
             fault_jac_vr_pos, fault_jac_vi_pos; tol=newton_tol)
         check_newton(ok, tvec[k + 1], "GPU shared-multi time step")
 
-        _record_gpu!(rec, gbl.z, k + 1)
+        @_gpu_phase "recorder" _record_gpu!(rec, gbl.z, k + 1)
 
         # Event handling: all scenarios share the same ton/toff
         if k == step_on
@@ -530,26 +540,28 @@ function _newton_loop_schur_cudss_gpu!(gbl::GpuBatchedLayout, dyn::PowerSystemDy
 
     for iter in 1:itermax
         # 1. Residual + backward Euler
-        _beuler_all_scenarios_gpu!(gbl, dyn, L, dt)
+        @_gpu_phase "residual" _beuler_all_scenarios_gpu!(gbl, dyn, L, dt)
 
         # 2. Convergence check
-        norm_f = norm(f_flat)
+        norm_f = @_gpu_phase "convergence norm" norm(f_flat)
         norm_f < tol_l2 && return true
 
         if _needs_refactor(reuse, use_reuse, dt, stale, norm_f, norm_prev)
             # 3. Jacobian + backward Euler scaling
-            _beuler_jac_all_scenarios_gpu!(gbl, dyn, L, dt)
+            @_gpu_phase "Jacobian" _beuler_jac_all_scenarios_gpu!(gbl, dyn, L, dt)
 
             # 4. Extract A/B/C, factor A, solve A⁻¹B (all clusters × all scenarios)
             _schur_extract_and_factor_gpu!(gbl)
 
             # 4a. Assemble S for ALL scenarios (batched), CSC→CSR, factor
+            @_gpu_phase "reduced matrix assembly" begin
             _schur_assemble_S_batched_gpu!(gbl)
             kernel_csr = schur_csc_to_csr_batched_ka!(backend)
             kernel_csr(gbl.S_csr_nzval_batched, gbl.S_nzval_batched, gbl.csc_to_csr_perm_S;
                        ndrange=(S_nnz, M))
             KernelAbstractions.synchronize(backend)
-            _factor_chunks!(gbl.cudss_S_solver_batched)
+            end
+            @_gpu_phase "sparse factorization" _factor_chunks!(gbl.cudss_S_solver_batched)
             reuse.dt = dt
             stale = 0
         end
@@ -561,10 +573,11 @@ function _newton_loop_schur_cudss_gpu!(gbl::GpuBatchedLayout, dyn::PowerSystemDy
             kernel_fw = schur_gather_fwk_fused_ka!(backend)
             kernel_fw(fwk, gbl.f, gbl.schur_w_start_gpu[g], wk, M; ndrange=(M, nc))
             KernelAbstractions.synchronize(backend)
-            _batched_lu_solve!(backend, glu.A_packed, fwk, glu.ipiv, wk)
+            @_gpu_phase "cluster blocks: LU solve" _batched_lu_solve!(backend, glu.A_packed, fwk, glu.ipiv, wk)
         end
 
         # 5b. Gather reduced RHS for ALL scenarios (batched)
+        @_gpu_phase "reduced right-hand side" begin
         kernel_rhs = schur_gather_rhs_batched_ka!(backend)
         kernel_rhs(gbl.schur_rhs_batched, gbl.f, gbl.reduced_idx_gpu;
                    ndrange=(n_red, M))
@@ -584,11 +597,13 @@ function _newton_loop_schur_cudss_gpu!(gbl::GpuBatchedLayout, dyn::PowerSystemDy
 
         # 5d. Negate RHS for all scenarios at once
         gbl.schur_rhs_batched .*= -1.0
+        end
 
         # 5e. Batched cuDSS solve with the (possibly reused) factored S
-        _execute_chunks!("solve", gbl.cudss_S_solver_batched)
+        @_gpu_phase "sparse solve" _execute_chunks!("solve", gbl.cudss_S_solver_batched)
 
         # 5f. Scatter dv into z for all M scenarios
+        @_gpu_phase "back-substitution" begin
         kernel_dv = schur_scatter_dv_batched_ka!(backend)
         kernel_dv(gbl.z, gbl.S_sol_buf, gbl.reduced_idx_gpu; ndrange=(n_red, M))
         KernelAbstractions.synchronize(backend)
@@ -602,6 +617,7 @@ function _newton_loop_schur_cudss_gpu!(gbl::GpuBatchedLayout, dyn::PowerSystemDy
                       wk, M; ndrange=(M, nc))
         end
         KernelAbstractions.synchronize(backend)
+        end
         stale += 1
         norm_prev = norm_f
     end
@@ -648,15 +664,15 @@ function _newton_loop_cudss_gpu!(gbl::GpuBatchedLayout, dyn::PowerSystemDynamics
     norm_prev = Inf
     for iter in 1:itermax
         # 1. Residual + backward Euler on GPU
-        _beuler_all_scenarios_gpu!(gbl, dyn, L, dt)
+        @_gpu_phase "residual" _beuler_all_scenarios_gpu!(gbl, dyn, L, dt)
 
         # 2. Convergence check — device-side 2-norm (no full download)
-        norm_f = norm(f_flat)
+        norm_f = @_gpu_phase "convergence norm" norm(f_flat)
         norm_f < tol_l2 && return true
 
         if _needs_refactor(reuse, use_reuse, dt, stale, norm_f, norm_prev)
             # 3. Jacobian + backward Euler scaling on GPU
-            _beuler_jac_all_scenarios_gpu!(gbl, dyn, L, dt)
+            @_gpu_phase "Jacobian" _beuler_jac_all_scenarios_gpu!(gbl, dyn, L, dt)
 
             # 4. Batched CSC→CSR permutation (all M scenarios at once)
             kernel = csc_to_csr_batched_ka!(backend)
@@ -667,7 +683,7 @@ function _newton_loop_cudss_gpu!(gbl::GpuBatchedLayout, dyn::PowerSystemDynamics
             # 5. Batched factorization (all M scenarios at once)
             # No ds_update! needed — solver already holds a pointer to
             # csr_nzval_batched, which the kernel updated in-place above.
-            _factor_chunks!(gbl.cudss_solver_batched)
+            @_gpu_phase "sparse factorization" _factor_chunks!(gbl.cudss_solver_batched)
             reuse.dt = dt
             stale = 0
         end
@@ -680,7 +696,7 @@ function _newton_loop_cudss_gpu!(gbl::GpuBatchedLayout, dyn::PowerSystemDynamics
         # rhs_buf, which the kernel updated in-place above.
 
         # 7. Batched solve (all M scenarios at once)
-        _execute_chunks!("solve", gbl.cudss_solver_batched)
+        @_gpu_phase "sparse solve" _execute_chunks!("solve", gbl.cudss_solver_batched)
 
         # 8. Update z from solution: z is (M, sys_dim), sol_buf is (sys_dim, M)
         kernel = _add_sol_to_z_ka!(backend)
@@ -753,7 +769,7 @@ function integrate_gpu_cudss!(
     # GPU-resident stored output (see GpuRecorder)
     backend = gbl.backend
     rec = GpuRecorder(backend, sys_dim, M, nsteps, save_idxs, save_every, save_eltype)
-    _record_gpu!(rec, gbl.z, 1)
+    @_gpu_phase "recorder" _record_gpu!(rec, gbl.z, 1)
 
     copyto!(gbl.zold, gbl.z)
 
@@ -784,7 +800,7 @@ function integrate_gpu_cudss!(
         check_newton(ok, tvec[k + 1], "GPU cuDSS time step")
         have_prev = true
 
-        _record_gpu!(rec, gbl.z, k + 1)
+        @_gpu_phase "recorder" _record_gpu!(rec, gbl.z, k + 1)
 
         any_event = false
         while sched_idx <= length(event_schedule) && event_schedule[sched_idx][1] == k
@@ -873,7 +889,7 @@ function integrate_gpu_schur_cudss!(
     # GPU-resident stored output (see GpuRecorder)
     backend = gbl.backend
     rec = GpuRecorder(backend, sys_dim, M, nsteps, save_idxs, save_every, save_eltype)
-    _record_gpu!(rec, gbl.z, 1)
+    @_gpu_phase "recorder" _record_gpu!(rec, gbl.z, 1)
 
     copyto!(gbl.zold, gbl.z)
 
@@ -904,7 +920,7 @@ function integrate_gpu_schur_cudss!(
         check_newton(ok, tvec[k + 1], "GPU Schur time step")
         have_prev = true
 
-        _record_gpu!(rec, gbl.z, k + 1)
+        @_gpu_phase "recorder" _record_gpu!(rec, gbl.z, k + 1)
 
         any_event = false
         while sched_idx <= length(event_schedule) && event_schedule[sched_idx][1] == k

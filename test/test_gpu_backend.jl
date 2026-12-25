@@ -797,6 +797,45 @@ end
     empty!(ps.dynamic.events)
 end
 
+# Per-phase timers: off by default, do not change the result, and account for
+# the phases of a Newton step.
+@testset "Phase timers ($(tgt.name), $(nameof(typeof(ls))))" for tgt in GPU_TEST_TARGETS, ls in tgt.solvers
+    backend = tgt.backend
+    ps = from_psse(joinpath(@__DIR__, "..", "examples", "ieee9_v33.raw"),
+                   joinpath(@__DIR__, "..", "examples", "ieee9bus_gov.dyr"))
+    GradPower.build_network!(ps); GradPower.runpf!(ps)
+    dp = GradPower.DynamicProblem(ps)
+    GradPower.initialize_dynamics!(dp, ps)
+    add_event!(ps, GradPower.ContingencyEvent(4, 0.02, 0.1, 0.2))
+    run() = GradPower.integrate_gpu_schur_cudss!(
+        GradPower.GpuBatchedLayout(dp, ps, 2; backend, linear_solver = ls), ps, 0.3)[2]
+
+    @test !GradPower.GPU_PROFILE[]
+    ref = run()
+    @test isempty(GradPower.gpu_profile_report())        # nothing recorded while off
+    GradPower.gpu_profile!(true)
+    try
+        tr = run()
+        rep = GradPower.gpu_profile_report()
+        @test maximum(maximum(abs, tr[m] .- ref[m]) for m in 1:2) < 1e-9
+        phases = Dict(r.phase => r for r in rep)
+        for name in ("residual", "Jacobian", "convergence norm", "sparse factorization", "sparse solve",
+                     "cluster blocks: LU factor", "cluster blocks: LU solve", "reduced matrix assembly",
+                     "reduced right-hand side", "back-substitution", "recorder")
+            @test haskey(phases, name)
+        end
+        @test phases["recorder"].calls == 37                 # initial state + 36 steps
+        @test phases["residual"].calls == phases["convergence norm"].calls
+        @test phases["sparse solve"].calls >= 36
+        @test all(r -> r.seconds >= 0 && r.calls > 0, rep)
+        @test issorted([r.seconds for r in rep]; rev = true)
+    finally
+        GradPower.gpu_profile!(false)
+    end
+    @test !GradPower.GPU_PROFILE[] && isempty(GradPower.gpu_profile_report())
+    empty!(ps.dynamic.events)
+end
+
 # Callers written against the CUDA extension (`ext = Base.get_extension(GradPower,
 # :GradPowerCUDAExt); ext.GpuBatchedLayout(...)`) must keep working: the extension
 # exposes the GradPower objects under the same names. Runs whenever CUDA.jl is

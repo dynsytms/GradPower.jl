@@ -44,6 +44,7 @@ backend. The CUDA extension selects between cuDSS and SparseDirectSolver.jl
 """
 _default_linear_solver(::KernelAbstractions.Backend, M::Integer) = SparseDirectSolverBackend()
 
+include("profile.jl")
 include("device_utils.jl")
 include("batched_lu.jl")
 include("tables.jl")

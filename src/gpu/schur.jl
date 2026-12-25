@@ -17,6 +17,7 @@ function _schur_extract_and_factor_gpu!(gbl::GpuBatchedLayout)
         nc = glu.n_clusters
         wk = glu.w_k
 
+        @_gpu_phase "cluster blocks: gather" begin
         # Zero out packed buffers (stale values from previous iteration)
         fill!(glu.A_packed, 0.0)
         fill!(glu.B_packed, 0.0)
@@ -63,12 +64,13 @@ function _schur_extract_and_factor_gpu!(gbl::GpuBatchedLayout)
         end
 
         KernelAbstractions.synchronize(backend)
+        end
 
         # Factor all A_k in one batched call
-        gpu_batched_lu_factor!(glu)
+        @_gpu_phase "cluster blocks: LU factor" gpu_batched_lu_factor!(glu)
 
         # Solve A_k⁻¹ B_k in one batched call (overwrites B_packed)
-        gpu_batched_lu_solve!(glu)
+        @_gpu_phase "cluster blocks: LU solve" gpu_batched_lu_solve!(glu)
     end
 
     return nothing
