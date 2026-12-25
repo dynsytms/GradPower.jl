@@ -821,9 +821,12 @@ end
         phases = Dict(r.phase => r for r in rep)
         for name in ("residual", "Jacobian", "convergence norm", "sparse factorization", "sparse solve",
                      "cluster blocks: LU factor", "cluster blocks: LU solve", "reduced matrix assembly",
-                     "reduced right-hand side", "back-substitution", "recorder")
+                     "reduced right-hand side", "back-substitution", "recorder",
+                     "step setup (anchor, predictor)", "output allocation", "output download")
             @test haskey(phases, name)
         end
+        @test phases["step setup (anchor, predictor)"].calls == 36
+        @test phases["output allocation"].calls == 1 && phases["output download"].calls == 1
         @test phases["recorder"].calls == 37                 # initial state + 36 steps
         @test phases["residual"].calls == phases["convergence norm"].calls
         @test phases["sparse solve"].calls >= 36

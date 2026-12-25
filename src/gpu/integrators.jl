@@ -155,7 +155,7 @@ function integrate_gpu_shared!(
     sort!(event_schedule, by = x -> x[1])
 
     backend = gbl.backend
-    rec = GpuRecorder(backend, sys_dim, M, nsteps, save_idxs, save_every, save_eltype)
+    rec = @_gpu_phase "output allocation" GpuRecorder(backend, sys_dim, M, nsteps, save_idxs, save_every, save_eltype)
     @_gpu_phase "recorder" _record_gpu!(rec, gbl.z, 1)
 
     copyto!(gbl.zold, gbl.z)
@@ -195,9 +195,11 @@ function integrate_gpu_shared!(
         cn_step = use_cn && be_left == 0
         be_left > 0 && (be_left -= 1)
         hk = cn_step ? hstep : dt
+        @_gpu_phase "step setup (anchor, predictor)" begin
         cn_step && _residual_all_scenarios_gpu!(gbl, dyn, L)
         copyto!(gbl.zold, gbl.z)
         cn_step && _cn_anchor_add_gpu!(gbl, dt)
+        end
 
         ok = _newton_step_shared_gpu!(gbl, dyn, L, hk, sf_vr_l, sf_vi_l, refresh_P!; tol = newton_tol)
         check_newton(ok, tvec[k + 1], "GPU shared time step")
@@ -231,7 +233,7 @@ function integrate_gpu_shared!(
         foreach(deactivate!, events)
     end
 
-    return _result_output(_recorder_output(rec, tvec), result_context;
+    return _result_output((@_gpu_phase "output download" _recorder_output(rec, tvec)), result_context;
                                     final_time=tvec[end])
 end
 
@@ -426,7 +428,7 @@ function integrate_gpu_shared_multi!(
     end
 
     backend = gbl.backend
-    rec = GpuRecorder(backend, sys_dim, M, nsteps, save_idxs, save_every, save_eltype)
+    rec = @_gpu_phase "output allocation" GpuRecorder(backend, sys_dim, M, nsteps, save_idxs, save_every, save_eltype)
     @_gpu_phase "recorder" _record_gpu!(rec, gbl.z, 1)
 
     copyto!(gbl.zold, gbl.z)
@@ -446,9 +448,11 @@ function integrate_gpu_shared_multi!(
         cn_step = use_cn && be_left == 0
         be_left > 0 && (be_left -= 1)
         hk = cn_step ? hstep : dt
+        @_gpu_phase "step setup (anchor, predictor)" begin
         cn_step && _residual_all_scenarios_gpu!(gbl, dyn, L)
         copyto!(gbl.zold, gbl.z)
         cn_step && _cn_anchor_add_gpu!(gbl, dt)
+        end
 
         ok = _newton_step_shared_multi_gpu!(gbl, dyn, L, hk,
             fault_jac_vr_pos, fault_jac_vi_pos; tol=newton_tol)
@@ -476,7 +480,7 @@ function integrate_gpu_shared_multi!(
         end
     end
 
-    return _result_output(_recorder_output(rec, tvec), result_context;
+    return _result_output((@_gpu_phase "output download" _recorder_output(rec, tvec)), result_context;
                                     final_time=tvec[end])
 end
 
@@ -768,7 +772,7 @@ function integrate_gpu_cudss!(
 
     # GPU-resident stored output (see GpuRecorder)
     backend = gbl.backend
-    rec = GpuRecorder(backend, sys_dim, M, nsteps, save_idxs, save_every, save_eltype)
+    rec = @_gpu_phase "output allocation" GpuRecorder(backend, sys_dim, M, nsteps, save_idxs, save_every, save_eltype)
     @_gpu_phase "recorder" _record_gpu!(rec, gbl.z, 1)
 
     copyto!(gbl.zold, gbl.z)
@@ -786,6 +790,7 @@ function integrate_gpu_cudss!(
         cn_step = use_cn && be_left == 0
         be_left > 0 && (be_left -= 1)
         hk = cn_step ? hstep : dt
+        @_gpu_phase "step setup (anchor, predictor)" begin
         cn_step && _residual_all_scenarios_gpu!(gbl, dyn, L)
         copyto!(gbl.zold, gbl.z)
         # Initial guess 2 z_k - z_{k-1} (not across events); zold holds z_k then anchor.
@@ -794,6 +799,7 @@ function integrate_gpu_cudss!(
             copyto!(zprev, gbl.zold)
         end
         cn_step && _cn_anchor_add_gpu!(gbl, dt)
+        end
 
         ok = _newton_step_cudss_gpu!(gbl, dyn, L, hk; tol = newton_tol,
                                      reuse = reuse, zstart = zstart)
@@ -833,7 +839,7 @@ function integrate_gpu_cudss!(
     end
 
     # Single download of the stored output at the end
-    return _result_output(_recorder_output(rec, tvec), result_context;
+    return _result_output((@_gpu_phase "output download" _recorder_output(rec, tvec)), result_context;
                                     final_time=tvec[end])
 end
 
@@ -888,7 +894,7 @@ function integrate_gpu_schur_cudss!(
 
     # GPU-resident stored output (see GpuRecorder)
     backend = gbl.backend
-    rec = GpuRecorder(backend, sys_dim, M, nsteps, save_idxs, save_every, save_eltype)
+    rec = @_gpu_phase "output allocation" GpuRecorder(backend, sys_dim, M, nsteps, save_idxs, save_every, save_eltype)
     @_gpu_phase "recorder" _record_gpu!(rec, gbl.z, 1)
 
     copyto!(gbl.zold, gbl.z)
@@ -906,6 +912,7 @@ function integrate_gpu_schur_cudss!(
         cn_step = use_cn && be_left == 0
         be_left > 0 && (be_left -= 1)
         hk = cn_step ? hstep : dt
+        @_gpu_phase "step setup (anchor, predictor)" begin
         cn_step && _residual_all_scenarios_gpu!(gbl, dyn, L)
         copyto!(gbl.zold, gbl.z)
         # Initial guess 2 z_k - z_{k-1} (not across events); zold holds z_k then anchor.
@@ -914,6 +921,7 @@ function integrate_gpu_schur_cudss!(
             copyto!(zprev, gbl.zold)
         end
         cn_step && _cn_anchor_add_gpu!(gbl, dt)
+        end
 
         ok = _newton_step_schur_cudss_gpu!(gbl, dyn, L, hk; tol = newton_tol,
                                            reuse = reuse, zstart = zstart)
@@ -953,6 +961,6 @@ function integrate_gpu_schur_cudss!(
     end
 
     # Single download of the stored output at the end
-    return _result_output(_recorder_output(rec, tvec), result_context;
+    return _result_output((@_gpu_phase "output download" _recorder_output(rec, tvec)), result_context;
                                     final_time=tvec[end])
 end

@@ -24,7 +24,10 @@ end
     gpu_profile_report() -> Vector{NamedTuple}
 
 Accumulated phases as `(phase, calls, seconds)`, longest first. The phases do
-not overlap; the time between them (host logic, event handling) is not listed.
+not overlap. Besides the phases of a Newton step they include the set-up of a
+time step, the allocation of the output buffer and its download at the end.
+The time between phases (host logic, event handling, the copy of the state
+kept for a retry) is not listed.
 """
 gpu_profile_report() =
     sort([(phase = k, calls = v[1], seconds = v[2] / 1e9) for (k, v) in GPU_PHASES]; by = r -> -r.seconds)
