@@ -69,6 +69,9 @@ end
 @testset "device_csr" begin
     include("test_device_csr.jl")
 end
+@testset "batched_lu_ka" begin
+    include("test_batched_lu_ka.jl")
+end
 @testset "gpu_backend" begin
     include("test_gpu_backend.jl")
     include("test_gpu_results.jl")

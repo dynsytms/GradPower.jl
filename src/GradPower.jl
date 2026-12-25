@@ -927,6 +927,7 @@ include("schur.jl")
 
 # Backend-agnostic pieces of the GPU integrators (KernelAbstractions only).
 include("gpu/device_utils.jl")
+include("gpu/batched_lu.jl")
 
 # Device online/offline helpers. Must be AFTER device type definitions
 # and kernel includes so Genrou, IEESGO, etc. are in scope.

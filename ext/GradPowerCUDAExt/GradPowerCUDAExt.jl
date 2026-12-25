@@ -258,15 +258,48 @@ function GpuIEEESTArrays(t::GradPower.IEEESTTable)
 end
 
 # -----------------------------------------------------------------------
-# Batched dense LU — cuBLAS getrf_strided_batched! / getrs_strided_batched!
+# Batched dense LU of the cluster blocks (GradPower._batched_lu_factor! /
+# _batched_lu_solve!, src/gpu/batched_lu.jl)
 # (moved before GpuBatchedLayout so the type is available for fields)
 # -----------------------------------------------------------------------
+
+# The portable KernelAbstractions kernels are the default. Setting the
+# environment variable GRADPOWER_BATCHED_LU=cublas before loading selects
+# cuBLAS getrf/getrs_strided_batched! instead (for comparisons).
+const USE_CUBLAS_BATCHED_LU = Ref(false)
+
+function __init__()
+    USE_CUBLAS_BATCHED_LU[] = lowercase(get(ENV, "GRADPOWER_BATCHED_LU", "ka")) == "cublas"
+    return nothing
+end
+
+function GradPower._batched_lu_factor!(backend::CUDABackend, A::CuArray{Float64, 3},
+                                       ipiv::CuMatrix{Int32}, info::CuVector{Int32}, w_k::Integer)
+    if USE_CUBLAS_BATCHED_LU[]
+        CUDA.CUBLAS.getrf_strided_batched!(A, ipiv, info)
+    else
+        invoke(GradPower._batched_lu_factor!,
+               Tuple{KernelAbstractions.Backend, Any, Any, Any, Integer}, backend, A, ipiv, info, w_k)
+    end
+    return nothing
+end
+
+function GradPower._batched_lu_solve!(backend::CUDABackend, A::CuArray{Float64, 3},
+                                      B::CuArray{Float64, 3}, ipiv::CuMatrix{Int32}, w_k::Integer)
+    if USE_CUBLAS_BATCHED_LU[]
+        CUDA.CUBLAS.getrs_strided_batched!('N', A, B, ipiv)
+    else
+        invoke(GradPower._batched_lu_solve!,
+               Tuple{KernelAbstractions.Backend, Any, Any, Any, Integer}, backend, A, B, ipiv, w_k)
+    end
+    return nothing
+end
 
 """
     GpuBatchedLU
 
 Holds packed dense A_k blocks for one w_k-group across all clusters
-and scenarios, plus pivot storage. Uses cuBLAS strided batched LU.
+and scenarios, plus pivot storage, for the batched dense LU.
 
 Layout: A_packed[w_k, w_k, n_clusters_in_group * M]
         B_packed[w_k, 2, n_clusters_in_group * M]
@@ -357,21 +390,21 @@ end
 """
     gpu_batched_lu_factor!(glu::GpuBatchedLU)
 
-Factor all A_k blocks using cuBLAS getrf_strided_batched!.
+Factor all A_k blocks in place (partial pivoting); `glu.info` reports zero pivots.
 """
 function gpu_batched_lu_factor!(glu::GpuBatchedLU)
-    CUDA.CUBLAS.getrf_strided_batched!(glu.A_packed, glu.ipiv, glu.info)
+    GradPower._batched_lu_factor!(CUDABackend(), glu.A_packed, glu.ipiv, glu.info, glu.w_k)
     return nothing
 end
 
 """
     gpu_batched_lu_solve!(glu::GpuBatchedLU)
 
-Solve A_k * x = B_packed using cuBLAS getrs_strided_batched!.
+Solve A_k * x = B_packed with the factors of `gpu_batched_lu_factor!`.
 Solution overwrites B_packed.
 """
 function gpu_batched_lu_solve!(glu::GpuBatchedLU)
-    CUDA.CUBLAS.getrs_strided_batched!('N', glu.A_packed, glu.B_packed, glu.ipiv)
+    GradPower._batched_lu_solve!(CUDABackend(), glu.A_packed, glu.B_packed, glu.ipiv, glu.w_k)
     return nothing
 end
 
@@ -1674,7 +1707,7 @@ end
 #
 # Computes S·x = D·x − Σ_k C_k A_k⁻¹ B_k·x without assembling S.
 # D is the reduced subblock of J (voltage + trivial rows/cols).
-# Cluster elimination uses cuBLAS batched LU (GpuBatchedLU).
+# Cluster elimination uses the batched dense LU (GpuBatchedLU).
 # -----------------------------------------------------------------------
 
 """
@@ -2361,7 +2394,7 @@ function _newton_step_shared_gpu!(
             kernel_fw = schur_gather_fwk_fused_ka!(backend)
             kernel_fw(fwk, gbl.f, gbl.schur_w_start_gpu[g], wk, M; ndrange=(M, nc))
             KernelAbstractions.synchronize(backend)
-            CUDA.CUBLAS.getrs_strided_batched!('N', glu.A_packed, fwk, glu.ipiv)
+            GradPower._batched_lu_solve!(backend, glu.A_packed, fwk, glu.ipiv, wk)
         end
 
         kernel_rhs = schur_gather_rhs_batched_ka!(backend)
@@ -2733,7 +2766,7 @@ function _newton_step_shared_multi_gpu!(
             kernel_fw = schur_gather_fwk_fused_ka!(backend)
             kernel_fw(fwk, gbl.f, gbl.schur_w_start_gpu[g], wk, M; ndrange=(M, nc))
             KernelAbstractions.synchronize(backend)
-            CUDA.CUBLAS.getrs_strided_batched!('N', glu.A_packed, fwk, glu.ipiv)
+            GradPower._batched_lu_solve!(backend, glu.A_packed, fwk, glu.ipiv, wk)
         end
 
         # 5b. Gather reduced RHS
@@ -3006,7 +3039,7 @@ function _newton_loop_schur_cudss_gpu!(gbl::GpuBatchedLayout, dyn::GradPower.Pow
             kernel_fw = schur_gather_fwk_fused_ka!(backend)
             kernel_fw(fwk, gbl.f, gbl.schur_w_start_gpu[g], wk, M; ndrange=(M, nc))
             KernelAbstractions.synchronize(backend)
-            CUDA.CUBLAS.getrs_strided_batched!('N', glu.A_packed, fwk, glu.ipiv)
+            GradPower._batched_lu_solve!(backend, glu.A_packed, fwk, glu.ipiv, wk)
         end
 
         # 5b. Gather reduced RHS for ALL scenarios (batched)
@@ -3338,7 +3371,7 @@ end
                                integrator=nothing, event_be_steps=0)
 
 GPU-resident batched integration using Schur-complement reduction.
-A_k factored via cuBLAS batched, S solved via cuDSS. `integrator`,
+A_k factored with the batched dense LU, S solved via cuDSS. `integrator`,
 `event_be_steps`, `jacobian_reuse`, `predictor` and the output options
 (`save_every`, `save_idxs`, `save_eltype`) as in [`integrate_gpu_cudss!`](@ref).
 """

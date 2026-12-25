@@ -121,7 +121,7 @@ end
     @test_throws DimensionMismatch ext.refresh_cudss_preconditioner!(prec, sparse(1.0I, n + 1, n + 1))
 end
 
-@testset "Batched cuBLAS LU matches CPU" begin
+@testset "Batched dense LU matches CPU" begin
     HAS_CUDA || return
 
     ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
