@@ -1,0 +1,35 @@
+# IEEE 39 pilot sweep: 64 fault scenarios, both stability classes.
+#
+# Small enough to run in about a minute on one CPU core, and used to check that
+# the batched GPU path writes the same dataset as the CPU path:
+#
+#   julia --project=scripts scripts/generate_dynamics.jl scripts/sweeps/ieee39_pilot.toml
+#   julia --project=<gpu env> scripts/generate_dynamics.jl scripts/sweeps/ieee39_pilot.toml --device cuda
+#
+# Scenario count = 8 buses * 2 resistances * 4 durations = 64.
+
+output_root = "./dynstab_pilot"
+
+[sim]
+t_final     = 3.0
+dt          = 0.008333333333333333
+downsample  = 2
+output_mode = "all_states"
+# Stop storing a sample once the machines have lost synchronism.
+early_stop_deg = 360.0
+
+[fault]
+buses     = [4, 8, 16, 21, 24, 26, 28, 29]   # PSS/E bus numbers
+r_fault   = [0.001, 0.01]
+t_on      = 0.2
+durations = [0.10, 0.20, 0.30, 0.60]
+
+[label]
+angle_sep_threshold_deg = 180.0
+tail_fraction           = 0.2
+decay_ratio             = 0.5
+
+[[cases]]
+name = "ieee39"
+raw  = "examples/IEEE39.raw"
+dyr  = "examples/IEEE39_gov.dyr"

@@ -24,16 +24,32 @@ function parse_output_mode(value="all_states")
     return mode
 end
 
+"""
+    get_rank_size() -> (rank, world)
+
+0-based rank of this process and number of processes of the run, from the
+launcher's environment (Open MPI, PMI, Cray PALS, SLURM, or `RANK` /
+`WORLD_SIZE`). A serial run is `(0, 1)`.
+
+Some launchers set the rank but not the size (Cray PALS on ALCF Aurora sets
+`PALS_RANKID` only). The size is then read from `WORLD_SIZE`, which the launch
+script must export; without it the function errors, because assuming one
+process would make every rank simulate overlapping scenarios.
+"""
 function get_rank_size()
     for (rk, sk) in (("OMPI_COMM_WORLD_RANK", "OMPI_COMM_WORLD_SIZE"),
                      ("PMI_RANK",             "PMI_SIZE"),
+                     ("PALS_RANKID",          "PALS_NRANKS"),
                      ("SLURM_PROCID",         "SLURM_NTASKS"),
                      ("RANK",                 "WORLD_SIZE"))
-        if haskey(ENV, rk)
-            rank = parse(Int, ENV[rk])
-            size = haskey(ENV, sk) ? parse(Int, ENV[sk]) : 1
-            return rank, size
-        end
+        haskey(ENV, rk) || continue
+        rank = parse(Int, ENV[rk])
+        size = haskey(ENV, sk) ? parse(Int, ENV[sk]) :
+               haskey(ENV, "WORLD_SIZE") ? parse(Int, ENV["WORLD_SIZE"]) :
+               error("$rk=$rank is set but neither $sk nor WORLD_SIZE gives the number of " *
+                     "processes: export WORLD_SIZE in the launch script")
+        0 <= rank < size || error("rank $rank ($rk) is outside 0:$(size - 1)")
+        return rank, size
     end
     return 0, 1
 end
