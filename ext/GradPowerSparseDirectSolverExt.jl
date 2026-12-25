@@ -29,6 +29,8 @@ GradPower.ds_matrix(::SDSBackend, ::Type{T}, n::Integer; nbatch::Integer = 1) wh
 
 GradPower.ds_update!(desc::MatrixDescriptor, buf) = update!(desc, buf)
 GradPower.ds_update!(solver::DirectSolver, A) = update!(solver, A)
+GradPower.ds_update!(solver::DirectSolver, rowptr, colval, nzval) =
+    update!(solver, rowptr, colval, nzval)
 
 GradPower.ds_execute!(phase::String, solver::DirectSolver, x, b; asynchronous::Bool = false) =
     execute!(phase, solver, x, b; asynchronous)

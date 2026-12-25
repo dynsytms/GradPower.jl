@@ -2,7 +2,6 @@ module GradPowerCUDAExt
 
 using CUDA
 using CUDA.CUBLAS
-using CUDA.CUSPARSE
 using LinearAlgebra
 using SparseArrays
 using KernelAbstractions
@@ -25,14 +24,14 @@ Satisfies `LinearAlgebra.ldiv!(y, P, x)` for Krylov.jl compatibility.
 """
 struct CuDSSPreconditioner
     solver::Any
-    Y_csr::CuSparseMatrixCSR{Float64, Int32}
+    Y_csr::GradPower.DeviceCSR
 end
 
 function CuDSSPreconditioner(Y_csc::SparseMatrixCSC{Float64, Int};
                              linear_solver::GradPower.AbstractDirectSolverBackend =
                                  GradPower.default_gpu_backend())
-    Y_csr = CuSparseMatrixCSR(Y_csc)
-    solver = GradPower.ds_solver(linear_solver, Y_csr, "G", 'F')
+    Y_csr = GradPower._csc_to_device_csr(CUDABackend(), Y_csc)
+    solver = GradPower.ds_solver(linear_solver, Y_csr.rowPtr, Y_csr.colVal, Y_csr.nzVal, "G", 'F')
     x_d = CUDA.zeros(Float64, size(Y_csc, 1))
     b_d = CUDA.zeros(Float64, size(Y_csc, 1))
     GradPower.ds_execute!("analysis", solver, x_d, b_d)
@@ -51,11 +50,16 @@ end
 
 Re-do numeric factorization after topology change (ybus_real modified).
 Symbolic factorization survives because TripLineEvent only modifies
-existing nonzero entries.
+existing nonzero entries: `Y_csc` must have the sparsity pattern the
+preconditioner was built with. The new values overwrite `P.Y_csr.nzVal`.
 """
 function refresh_cudss_preconditioner!(P::CuDSSPreconditioner, Y_csc::SparseMatrixCSC{Float64, Int})
-    Y_csr_new = CuSparseMatrixCSR(Y_csc)
-    GradPower.ds_update!(P.solver, Y_csr_new)
+    Y_csr = P.Y_csr
+    _, _, nzval = GradPower._csr_host_arrays(Y_csc)
+    (size(Y_csc) == size(Y_csr) && length(nzval) == nnz(Y_csr)) ||
+        throw(DimensionMismatch("refresh_cudss_preconditioner!: the matrix does not have the sparsity pattern of the preconditioner"))
+    copyto!(Y_csr.nzVal, nzval)
+    GradPower.ds_update!(P.solver, Y_csr.rowPtr, Y_csr.colVal, Y_csr.nzVal)
     x_d = CUDA.zeros(Float64, size(Y_csc, 1))
     b_d = CUDA.zeros(Float64, size(Y_csc, 1))
     GradPower.ds_execute!("factorization", P.solver, x_d, b_d)
@@ -398,7 +402,7 @@ struct GpuBatchedLayout
     J_colptr::CuVector{Int}
     J_rowval::CuVector{Int}
     # Admittance matrix (sparse on GPU)
-    ybus_csr::CuSparseMatrixCSR{Float64, Int32}
+    ybus_csr::GradPower.DeviceCSR
     # Pre-allocated buffers for Ybus SpMV (avoid per-iteration GPU allocs)
     v_buf::CuVector{Float64}
     fv_buf::CuVector{Float64}
@@ -479,7 +483,7 @@ struct GpuBatchedLayout
     schur_cluster_w_start::Vector{Vector{Int}} # w_start per cluster per group
     # Direct solver for the reduced Schur system S
     cudss_S_solver::Any
-    cudss_S_csr::Union{Nothing, CuSparseMatrixCSR{Float64, Int32}}
+    cudss_S_csr::Union{Nothing, GradPower.DeviceCSR}
     csc_to_csr_perm_S::Union{Nothing, CuVector{Int32}}
     cudss_S_rhs::Union{Nothing, CuVector{Float64}}
     cudss_S_sol::Union{Nothing, CuVector{Float64}}
@@ -523,7 +527,7 @@ struct GpuBatchedLayout
     g2r_cpu::Vector{Int}
     # cuDSS monolithic direct solver (phase 14c) — single scenario (legacy)
     cudss_solver::Any
-    cudss_csr::Union{Nothing, CuSparseMatrixCSR{Float64, Int32}}  # persistent CSR shell
+    cudss_csr::Union{Nothing, GradPower.DeviceCSR}  # persistent CSR shell
     csc_to_csr_perm::Union{Nothing, CuVector{Int32}}              # nzval reorder map
     cudss_rhs::Union{Nothing, CuVector{Float64}}                  # reusable RHS buffer
     cudss_sol::Union{Nothing, CuVector{Float64}}                  # reusable solution buffer
@@ -564,8 +568,8 @@ function GpuBatchedLayout(dp::GradPower.DynamicProblem, ps::GradPower.PowerSyste
     J_colptr = CuVector(bl_cpu.J_colptr)
     J_rowval = CuVector(bl_cpu.J_rowval)
 
-    # Admittance matrix on GPU (CSR for cuSPARSE SpMV)
-    ybus_csr = CuSparseMatrixCSR(bl_cpu.ybus)
+    # Admittance matrix on GPU (CSR for the batched SpMV kernel)
+    ybus_csr = GradPower._csc_to_device_csr(CUDABackend(), bl_cpu.ybus)
     nv = 2 * length(ps.buses)
     v_buf  = CuVector{Float64}(undef, max(nv, 1))
     fv_buf = CuVector{Float64}(undef, max(nv, 1))
@@ -853,8 +857,9 @@ function GpuBatchedLayout(dp::GradPower.DynamicProblem, ps::GradPower.PowerSyste
     S_csc_ones = SparseMatrixCSC(n_red, n_red,
                                   copy(sw_tmp.S.colptr), copy(rowvals(sw_tmp.S)),
                                   ones(Float64, S_nnz_val))
-    cudss_S_csr_v = CuSparseMatrixCSR(S_csc_ones)
-    cudss_S_solver_v = GradPower.ds_solver(ds, cudss_S_csr_v, "G", 'F')
+    cudss_S_csr_v = GradPower._csc_to_device_csr(CUDABackend(), S_csc_ones)
+    cudss_S_solver_v = GradPower.ds_solver(ds, cudss_S_csr_v.rowPtr, cudss_S_csr_v.colVal,
+                                            cudss_S_csr_v.nzVal, "G", 'F')
     _tmp_sx = CUDA.zeros(Float64, n_red)
     _tmp_sb = CUDA.zeros(Float64, n_red)
     GradPower.ds_execute!("analysis", cudss_S_solver_v, _tmp_sx, _tmp_sb)
@@ -920,14 +925,14 @@ function GpuBatchedLayout(dp::GradPower.DynamicProblem, ps::GradPower.PowerSyste
     J_csr_idx = copy(J_csc_idx')  # CSC of transpose = CSR layout
     csc_to_csr_perm = CuVector(Int32.(J_csr_idx.nzval))
 
-    # Build persistent CuSparseMatrixCSR with dummy values for symbolic analysis
+    # Build persistent device CSR with dummy values for symbolic analysis
     J_csc_ones = SparseMatrixCSC(bl_cpu.sys_dim, bl_cpu.sys_dim,
                                   copy(bl_cpu.J_colptr), copy(bl_cpu.J_rowval),
                                   ones(Float64, nnz_J))
-    cudss_csr = CuSparseMatrixCSR(J_csc_ones)
+    cudss_csr = GradPower._csc_to_device_csr(CUDABackend(), J_csc_ones)
 
     # Create solver and perform symbolic analysis (once)
-    cudss_solver = GradPower.ds_solver(ds, cudss_csr, "G", 'F')
+    cudss_solver = GradPower.ds_solver(ds, cudss_csr.rowPtr, cudss_csr.colVal, cudss_csr.nzVal, "G", 'F')
     _tmp_x = CUDA.zeros(Float64, bl_cpu.sys_dim)
     _tmp_b = CUDA.zeros(Float64, bl_cpu.sys_dim)
     GradPower.ds_execute!("analysis", cudss_solver, _tmp_x, _tmp_b)
@@ -1678,13 +1683,13 @@ end
 GPU-resident matrix-free Schur complement operator.
 Implements size, eltype, mul! for Krylov.jl compatibility.
 
-D·x uses cuSPARSE SpMV. A_k⁻¹ uses pre-factored GpuBatchedLU.
+D·x uses a KernelAbstractions CSR SpMV. A_k⁻¹ uses pre-factored GpuBatchedLU.
 B_k and C_k are stored on CPU (small, 2×w_k) and applied in a
 host-side loop per cluster group.
 """
 struct GpuSchurOperator
     n_red::Int
-    D_gpu::CuSparseMatrixCSR{Float64, Int32}
+    D_gpu::GradPower.DeviceCSR
     batched_lus::Vector{GpuBatchedLU}
     B_cpu::Vector{Vector{Matrix{Float64}}}
     C_cpu::Vector{Vector{Matrix{Float64}}}
@@ -1743,14 +1748,14 @@ function GpuSchurOperator(sw::GradPower.SchurWorkspace, J::SparseMatrixCSC,
         batched_lus[g] = glu; B_all[g] = Bv; C_all[g] = Cv; bus_all[g] = bv
     end
 
-    return GpuSchurOperator(n_red, CuSparseMatrixCSR(D_cpu),
+    return GpuSchurOperator(n_red, GradPower._csc_to_device_csr(CUDABackend(), D_cpu),
                              batched_lus, B_all, C_all, bus_all)
 end
 
 function LinearAlgebra.mul!(y::CuVector{Float64}, op::GpuSchurOperator,
                              x::CuVector{Float64})
-    # 1. y = D * x  (cuSPARSE SpMV)
-    CUSPARSE.mv!('N', 1.0, op.D_gpu, x, 0.0, y, 'O')
+    # 1. y = D * x
+    GradPower.csr_mv!(y, op.D_gpu, x)
 
     # 2. y_bus -= C_k A_k⁻¹ B_k x_bus  for each non-trivial cluster group
     x_h = Array(x); y_h = Array(y)

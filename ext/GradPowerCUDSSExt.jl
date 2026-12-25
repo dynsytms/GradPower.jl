@@ -1,8 +1,8 @@
 module GradPowerCUDSSExt
 
 # GradPower direct-solver interface (src/direct_solver.jl) for NVIDIA cuDSS
-# through CUDSS.jl. GPU only: the matrices are CuSparseMatrixCSR / raw CSR
-# device arrays, the right-hand sides CuArrays or CudssMatrix wrappers.
+# through CUDSS.jl. GPU only: the matrices are raw CSR device arrays (or
+# CuSparseMatrixCSR), the right-hand sides CuArrays or CudssMatrix wrappers.
 
 using CUDSS
 using GradPower
@@ -34,6 +34,8 @@ GradPower.ds_matrix(::CUDSSBackend, ::Type{T}, n::Integer; nbatch::Integer = 1) 
 
 GradPower.ds_update!(matrix::CudssMatrix, buf) = cudss_update(matrix, buf)
 GradPower.ds_update!(solver::CudssSolver, A) = cudss_update(solver, A)
+GradPower.ds_update!(solver::CudssSolver, rowptr, colval, nzval) =
+    cudss_update(solver, rowptr, colval, nzval)
 
 GradPower.ds_execute!(phase::String, solver::CudssSolver, x, b; asynchronous::Bool = false) =
     cudss(phase, solver, x, b; asynchronous)

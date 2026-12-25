@@ -109,6 +109,16 @@ end
 
     @test residual_klu <= 1e-10
     @test residual_gpu <= 1e-10
+
+    # New values on the same pattern (as after a line trip): refactorize in place
+    Y2 = copy(Y)
+    nonzeros(Y2) .*= 1.0 .+ 0.25 .* rand(nnz(Y2))
+    ext.refresh_cudss_preconditioner!(prec, Y2)
+    b2 = Y2 * x_true
+    ldiv!(y_gpu, prec, CuVector(b2))
+    @test norm(Y2 * Array(y_gpu) - b2) / norm(b2) <= 1e-10
+    @test Array(prec.Y_csr.nzVal) == GradPower._csr_host_arrays(Y2)[3]
+    @test_throws DimensionMismatch ext.refresh_cudss_preconditioner!(prec, sparse(1.0I, n + 1, n + 1))
 end
 
 @testset "Batched cuBLAS LU matches CPU" begin

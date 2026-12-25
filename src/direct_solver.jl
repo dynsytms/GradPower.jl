@@ -88,9 +88,11 @@ function ds_matrix end
 """
     ds_update!(wrapper, buf)
     ds_update!(solver, A_csr)
+    ds_update!(solver, rowptr, colval, nzval)
 
 Point a dense wrapper at `buf`, or point a solver at new matrix values with the
-same sparsity pattern (refactorize afterwards).
+same sparsity pattern (refactorize afterwards). The matrix is a sparse CSR
+object of the solver's package or raw CSR arrays.
 """
 function ds_update! end
 

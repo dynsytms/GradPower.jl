@@ -925,6 +925,9 @@ include("kernels/ka_wrappers.jl")
 # and kernels/*.jl (preallocate_jacobian references kernel preallocators).
 include("schur.jl")
 
+# Backend-agnostic pieces of the GPU integrators (KernelAbstractions only).
+include("gpu/device_utils.jl")
+
 # Device online/offline helpers. Must be AFTER device type definitions
 # and kernel includes so Genrou, IEESGO, etc. are in scope.
 """
