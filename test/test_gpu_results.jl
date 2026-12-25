@@ -1,14 +1,28 @@
-@testset "GPU named results ($(nameof(typeof(ls))))" for ls in GPU_SOLVERS
-    HAS_CUDA || return
-    ps, dp = _result_setup()
-    ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
+# Named results of the GPU integrators, once per target and solver of
+# gpu_test_setup.jl.
+
+isdefined(@__MODULE__, :GPU_TEST_TARGETS) || include(joinpath(@__DIR__, "gpu_test_setup.jl"))
+
+function _gpu_result_setup()
+    ex = joinpath(@__DIR__, "..", "examples")
+    ps = from_psse(joinpath(ex, "ieee9_v33.raw"), joinpath(ex, "ieee9bus_gov.dyr"))
+    build_network!(ps)
+    runpf!(ps)
+    dp = DynamicProblem(ps)
+    initialize_dynamics!(dp, ps)
+    return ps, dp
+end
+
+@testset "GPU named results ($(tgt.name), $(nameof(typeof(ls))))" for tgt in GPU_TEST_TARGETS, ls in tgt.solvers
+    backend = tgt.backend
+    ps, dp = _gpu_result_setup()
     M = 2
     dt = 1 / 120
     tf = 6dt
     add_event!(ps, ContingencyEvent(4, 0.1, 2dt, 4dt))
-    newgbl() = ext.GpuBatchedLayout(dp, ps, M; linear_solver=ls)
-    for integrate in (ext.integrate_gpu_shared!, ext.integrate_gpu_cudss!,
-                      ext.integrate_gpu_schur_cudss!)
+    newgbl() = GradPower.GpuBatchedLayout(dp, ps, M; backend, linear_solver=ls)
+    for integrate in (GradPower.integrate_gpu_shared!, GradPower.integrate_gpu_cudss!,
+                      GradPower.integrate_gpu_schur_cudss!)
         times, full = integrate(newgbl(), ps, tf)
         r = integrate(newgbl(), ps, tf; result=true, scenario_ids=[:a, :b])
         @test r isa SimulationResult
@@ -29,7 +43,7 @@
         @test r_be.metadata.event_be_steps == 0
     end
     empty!(ps.dynamic.events)
-    r = ext.integrate_gpu_shared_multi!(newgbl(), ps, tf, [4, 5], [0.1, 0.1], 2dt, 4dt;
+    r = GradPower.integrate_gpu_shared_multi!(newgbl(), ps, tf, [4, 5], [0.1, 0.1], 2dt, 4dt;
                                         result=true, scenario_ids=[:a, :b], save_every=2,
                                         event_be_steps=1)
     @test r isa SimulationResult

@@ -145,4 +145,4 @@ assembly allocates nothing.
 | clusters, Schur reduction | `src/clusters.jl`, `src/schur.jl` |
 | device kernels / tables | `src/kernels/`, `src/tables/` |
 | batched CPU | `src/batched.jl` |
-| GPU | `ext/GradPowerCUDAExt/` |
+| batched device integrators (GPU) | `src/gpu/`; backends in `ext/GradPowerCUDAExt/` |

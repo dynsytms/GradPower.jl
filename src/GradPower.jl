@@ -925,10 +925,6 @@ include("kernels/ka_wrappers.jl")
 # and kernels/*.jl (preallocate_jacobian references kernel preallocators).
 include("schur.jl")
 
-# Backend-agnostic pieces of the GPU integrators (KernelAbstractions only).
-include("gpu/device_utils.jl")
-include("gpu/batched_lu.jl")
-
 # Device online/offline helpers. Must be AFTER device type definitions
 # and kernel includes so Genrou, IEESGO, etc. are in scope.
 """
@@ -980,6 +976,10 @@ include("devices/seeds.jl")
 # 2D scenario-indexed batched layout + batched CPU integration.
 include("batched.jl")
 
+# Portable GPU integrators (KernelAbstractions; CUDA.jl / oneAPI.jl register
+# their backends from ext/). Must be AFTER batched.jl (BatchedLayout).
+include("gpu/gpu.jl")
+
 # Optional optimization entry point (implementation in GradPowerNLPExt).
 include("nlp.jl")
 
@@ -1020,5 +1020,7 @@ export DyrRecordCoverage, DyrModelCoverage, DyrCoverageReport
 export analyze_dyr_coverage, native_dyr_models, coverage_counts, coverage_by_model, native_coverage
 export SolverLog
 export AbstractDirectSolverBackend, KLUBackend, CUDSSBackend, SparseDirectSolverBackend
+export GpuBatchedLayout
+export integrate_gpu_cudss!, integrate_gpu_schur_cudss!, integrate_gpu_shared!, integrate_gpu_shared_multi!
 
 end # module GradPower

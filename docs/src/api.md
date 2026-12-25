@@ -129,6 +129,19 @@ SolverLog
 GradPower.NewtonConvergenceError
 ```
 
+## Batched integration on a device
+
+These run on any KernelAbstractions backend: a GPU once `CUDA` or `oneAPI` is
+loaded, or the KernelAbstractions CPU backend.
+
+```@docs
+GpuBatchedLayout
+integrate_gpu_schur_cudss!
+integrate_gpu_shared!
+integrate_gpu_shared_multi!
+integrate_gpu_cudss!
+```
+
 ## Optional NLP Model
 
 ```@docs

@@ -1,32 +1,8 @@
 # Unit tests for phase 14c — lockstep GPU pipeline.
-# All GPU tests guarded by CUDA.functional() — skip gracefully on CPU-only machines.
+# The device tests run once per target of gpu_test_setup.jl (CUDA, oneAPI, or the
+# KernelAbstractions CPU backend); without a target they are empty.
 
-const HAS_CUDA_14c = try
-    @eval using CUDA
-    @eval using CUDA.CUSPARSE
-    CUDA.functional()
-catch
-    false
-end
-
-# GPU sparse direct solvers available for the trajectory test
-const LOCKSTEP_SOLVERS = GradPower.AbstractDirectSolverBackend[]
-if HAS_CUDA_14c
-    try
-        @eval using CUDSS
-        push!(LOCKSTEP_SOLVERS, CUDSSBackend())
-    catch
-    end
-    try
-        @eval using SparseDirectSolver
-        push!(LOCKSTEP_SOLVERS, SparseDirectSolverBackend())
-    catch
-    end
-end
-
-if !HAS_CUDA_14c
-    @info "No functional CUDA device — skipping lockstep GPU tests"
-end
+isdefined(@__MODULE__, :GPU_TEST_TARGETS) || include(joinpath(@__DIR__, "gpu_test_setup.jl"))
 
 @testset "lockstep" begin
 
@@ -82,10 +58,8 @@ end
     @test maximum(abs, J_ka.nzval - J_ref.nzval) <= 1e-14
 end
 
-@testset "GPU Jacobian nzval matches CPU (≤ 1e-14)" begin
-    HAS_CUDA_14c || return
-
-    ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
+@testset "GPU Jacobian nzval matches CPU (≤ 1e-14) ($(tgt.name))" for tgt in GPU_TEST_TARGETS
+    backend = tgt.backend
 
     ps = from_psse(joinpath(@__DIR__, "..", "examples", "2bus.raw"),
                    joinpath(@__DIR__, "..", "examples", "2bus.dyr"))
@@ -100,8 +74,8 @@ end
     dyn = ps.dynamic
     L = dyn.layout
 
-    gbl = ext.GpuBatchedLayout(dp, ps, 1)
-    ext._jacobian_all_scenarios_gpu!(gbl, dyn, L)
+    gbl = GradPower.GpuBatchedLayout(dp, ps, 1; backend)
+    GradPower._jacobian_all_scenarios_gpu!(gbl, dyn, L)
     J_gpu = Array(gbl.J_nzval)
 
     J_ref = GradPower.preallocate_jacobian(ps)
@@ -111,10 +85,8 @@ end
     @test maximum(abs, J_gpu[1,:] - J_ref.nzval) <= 1e-14
 end
 
-@testset "2D batched kernels match per-scenario loop (≤ 1e-14)" begin
-    HAS_CUDA_14c || return
-
-    ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
+@testset "2D batched kernels match per-scenario loop (≤ 1e-14) ($(tgt.name))" for tgt in GPU_TEST_TARGETS
+    backend = tgt.backend
 
     ps = from_psse(joinpath(@__DIR__, "..", "examples", "2bus.raw"),
                    joinpath(@__DIR__, "..", "examples", "2bus.dyr"))
@@ -131,8 +103,8 @@ end
     M = 4
 
     # GPU batched residual
-    gbl = ext.GpuBatchedLayout(dp, ps, M)
-    ext._residual_all_scenarios_gpu!(gbl, dyn, L)
+    gbl = GradPower.GpuBatchedLayout(dp, ps, M; backend)
+    GradPower._residual_all_scenarios_gpu!(gbl, dyn, L)
     f_gpu = Array(gbl.f)
 
     # CPU reference (single scenario)
@@ -146,20 +118,18 @@ end
     end
 end
 
-@testset "GPU convergence check (D7)" begin
-    HAS_CUDA_14c || return
+@testset "GPU convergence check (D7) ($(tgt.name))" for tgt in GPU_TEST_TARGETS
+    backend = tgt.backend
 
-    # Verify CUDA.mapreduce(abs, max, ...) gives same result as CPU
-    f = CUDA.rand(Float64, 4, 10) .- 0.5
-    gpu_max = CUDA.mapreduce(abs, max, f)
+    # Verify the device mapreduce(abs, max, ...) gives same result as CPU
+    f = todev(backend, rand(Float64, 4, 10) .- 0.5)
+    gpu_max = mapreduce(abs, max, f)
     cpu_max = maximum(abs, Array(f))
     @test abs(gpu_max - cpu_max) <= 1e-15
 end
 
-@testset "GPU single-scenario trajectory matches CPU (≤ 1e-6) ($(nameof(typeof(ls))))" for ls in LOCKSTEP_SOLVERS
-    HAS_CUDA_14c || return
-
-    ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
+@testset "GPU single-scenario trajectory matches CPU (≤ 1e-6) ($(tgt.name), $(nameof(typeof(ls))))" for tgt in GPU_TEST_TARGETS, ls in tgt.solvers
+    backend = tgt.backend
 
     ps = from_psse(joinpath(@__DIR__, "..", "examples", "2bus.raw"),
                    joinpath(@__DIR__, "..", "examples", "2bus.dyr"))
@@ -184,8 +154,8 @@ end
     GradPower.initialize_dynamics!(dp2, ps)
     GradPower.add_event!(ps, GradPower.ContingencyEvent(1, 0.02, 0.1, 0.2))
 
-    gbl = ext.GpuBatchedLayout(dp2, ps, 1; linear_solver = ls)
-    tvec_gpu, trajs_gpu = ext.integrate_gpu_cudss!(gbl, ps, 0.5; dt=1.0/120.0, newton_tol=1e-10)
+    gbl = GradPower.GpuBatchedLayout(dp2, ps, 1; backend, linear_solver = ls)
+    tvec_gpu, trajs_gpu = GradPower.integrate_gpu_cudss!(gbl, ps, 0.5; dt=1.0/120.0, newton_tol=1e-10)
 
     @test maximum(abs, trajs_gpu[1] - traj_ref) <= 1e-6
 end

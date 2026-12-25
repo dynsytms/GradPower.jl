@@ -107,3 +107,65 @@ function _batched_lu_solve!(backend::KernelAbstractions.Backend, A, B, ipiv, w_k
     KernelAbstractions.synchronize(backend)
     return nothing
 end
+
+"""
+    GpuBatchedLU
+
+Holds packed dense A_k blocks for one w_k-group across all clusters
+and scenarios, plus pivot storage, for the batched dense LU.
+
+Layout: A_packed[w_k, w_k, n_clusters_in_group * M]
+        B_packed[w_k, 2, n_clusters_in_group * M]
+        ipiv[w_k, n_clusters_in_group * M]
+"""
+struct GpuBatchedLU{AF3, MI, VI}
+    w_k::Int
+    n_clusters::Int
+    M::Int
+    A_packed::AF3
+    B_packed::AF3    # w_k x 2 x (n_clusters * M)
+    C_packed::AF3    # 2 x w_k x (n_clusters * M)
+    ipiv::MI         # w_k x (n_clusters * M)
+    info::VI         # n_clusters * M
+    # Clusters on the same bus subtract into the same S / reduced-RHS
+    # entries; kernels that accumulate there run once per layer
+    # (see `_bus_layers`). `bus` = network bus of each cluster in the group.
+    layers::Vector{VI}
+end
+
+function GpuBatchedLU(backend::KernelAbstractions.Backend, w_k::Int, n_clusters::Int, M::Int;
+                      bus = 1:n_clusters)
+    batch = n_clusters * M
+    A = _dzeros(backend, Float64, w_k, w_k, batch)
+    B = _dzeros(backend, Float64, w_k, 2, batch)
+    C = _dzeros(backend, Float64, 2, w_k, batch)
+    ipiv = _dzeros(backend, Int32, w_k, batch)
+    info = _dzeros(backend, Int32, batch)
+    return GpuBatchedLU(w_k, n_clusters, M, A, B, C, ipiv, info, _bus_layers(backend, bus))
+end
+
+GpuBatchedLU(w_k::Int, n_clusters::Int, M::Int; kwargs...) =
+    GpuBatchedLU(_default_gpu_backend(), w_k, n_clusters, M; kwargs...)
+
+"""
+    gpu_batched_lu_factor!(glu::GpuBatchedLU)
+
+Factor all A_k blocks in place (partial pivoting); `glu.info` reports zero pivots.
+"""
+function gpu_batched_lu_factor!(glu::GpuBatchedLU)
+    backend = KernelAbstractions.get_backend(glu.A_packed)
+    _batched_lu_factor!(backend, glu.A_packed, glu.ipiv, glu.info, glu.w_k)
+    return nothing
+end
+
+"""
+    gpu_batched_lu_solve!(glu::GpuBatchedLU)
+
+Solve A_k * x = B_packed with the factors of `gpu_batched_lu_factor!`.
+Solution overwrites B_packed.
+"""
+function gpu_batched_lu_solve!(glu::GpuBatchedLU)
+    backend = KernelAbstractions.get_backend(glu.A_packed)
+    _batched_lu_solve!(backend, glu.A_packed, glu.B_packed, glu.ipiv, glu.w_k)
+    return nothing
+end

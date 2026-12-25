@@ -1,45 +1,15 @@
-# Unit tests for GPU backend (phase 14b D5).
-# All GPU tests guarded by CUDA.functional() — skip gracefully on CPU-only machines.
-# The sparse direct solver tests run once per available GPU solver
-# (CUDSS.jl and/or SparseDirectSolver.jl). If CUDA or both solvers are
-# unavailable, all tests are skipped.
+# GPU integrator tests. Every test set runs once per target of
+# gpu_test_setup.jl (CUDA, oneAPI, or the KernelAbstractions CPU backend) and,
+# where a sparse direct solver is involved, once per solver of that target.
+# Without a target (CPU-only machine and GRADPOWER_TEST_KA_CPU unset) all test
+# sets are empty.
 
-using LinearAlgebra, SparseArrays
-
-const HAS_CUDA_DEVICE = try
-    @eval using CUDA
-    @eval using CUDA.CUSPARSE
-    CUDA.functional()
-catch
-    false
-end
-
-const GPU_SOLVERS = GradPower.AbstractDirectSolverBackend[]
-if HAS_CUDA_DEVICE
-    try
-        @eval using CUDSS
-        push!(GPU_SOLVERS, CUDSSBackend())
-    catch err
-        @info "CUDSS.jl not available — skipping CUDSSBackend GPU tests" err
-    end
-    try
-        @eval using SparseDirectSolver
-        push!(GPU_SOLVERS, SparseDirectSolverBackend())
-    catch err
-        @info "SparseDirectSolver.jl not available — skipping SparseDirectSolverBackend GPU tests" err
-    end
-end
-
-const HAS_CUDA = HAS_CUDA_DEVICE && !isempty(GPU_SOLVERS)
-
-if !HAS_CUDA
-    @info "No functional CUDA device or no GPU direct solver available — skipping GPU backend tests"
-end
+isdefined(@__MODULE__, :GPU_TEST_TARGETS) || include(joinpath(@__DIR__, "gpu_test_setup.jl"))
 
 @testset "gpu_backend" begin
 
-@testset "CuArray GpuBatchedLayout construction" begin
-    HAS_CUDA || return
+@testset "GpuBatchedLayout construction ($(tgt.name))" for tgt in GPU_TEST_TARGETS
+    backend = tgt.backend
 
     ps = from_psse(joinpath(@__DIR__, "..", "examples", "2bus.raw"),
                    joinpath(@__DIR__, "..", "examples", "2bus.dyr"))
@@ -51,17 +21,18 @@ end
     dp = GradPower.DynamicProblem(ps)
     GradPower.initialize_dynamics!(dp, ps)
 
-    ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
     M = 4
-    gbl = ext.GpuBatchedLayout(dp, ps, M)
+    gbl = GradPower.GpuBatchedLayout(dp, ps, M; backend)
 
     @test gbl.M == M
     @test gbl.sys_dim == length(dp.zvec)
-    @test gbl.z isa CuMatrix{Float64}
+    MF = typeof(todev(backend, zeros(1, 1)))
+    @test gbl.backend == backend
+    @test gbl.z isa MF
     @test size(gbl.z) == (M, gbl.sys_dim)
-    @test gbl.p isa CuMatrix{Float64}
-    @test gbl.u isa CuMatrix{Float64}
-    @test gbl.f isa CuMatrix{Float64}
+    @test gbl.p isa MF
+    @test gbl.u isa MF
+    @test gbl.f isa MF
 
     # Each scenario matches single-scenario IC
     z_cpu = Array(gbl.z)
@@ -74,8 +45,8 @@ end
     end
 end
 
-@testset "GPU direct-solver preconditioner matches KLU ($(nameof(typeof(ls))))" for ls in GPU_SOLVERS
-    HAS_CUDA || return
+@testset "GPU direct-solver preconditioner matches KLU ($(tgt.name), $(nameof(typeof(ls))))" for tgt in GPU_TEST_TARGETS, ls in tgt.solvers
+    backend = tgt.backend
 
     ps = from_psse(joinpath(@__DIR__, "..", "examples", "2bus.raw"),
                    joinpath(@__DIR__, "..", "examples", "2bus.dyr"))
@@ -84,8 +55,6 @@ end
 
     Y = ps.network.ybus_real
     n = size(Y, 1)
-
-    ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
 
     # Use a well-conditioned RHS: b = Y * x_true where x_true is random
     x_true = randn(n)
@@ -96,10 +65,10 @@ end
     y_cpu = similar(b)
     ldiv!(y_cpu, klu_fact, b)
 
-    # GPU direct solver
-    prec = ext.CuDSSPreconditioner(Y; linear_solver = ls)
-    b_gpu = CuVector(b)
-    y_gpu = CUDA.zeros(Float64, n)
+    # Device direct solver
+    prec = GradPower.CuDSSPreconditioner(Y; backend, linear_solver = ls)
+    b_gpu = todev(backend, b)
+    y_gpu = GradPower._dzeros(backend, Float64, n)
     ldiv!(y_gpu, prec, b_gpu)
     y_from_gpu = Array(y_gpu)
 
@@ -113,18 +82,16 @@ end
     # New values on the same pattern (as after a line trip): refactorize in place
     Y2 = copy(Y)
     nonzeros(Y2) .*= 1.0 .+ 0.25 .* rand(nnz(Y2))
-    ext.refresh_cudss_preconditioner!(prec, Y2)
+    GradPower.refresh_cudss_preconditioner!(prec, Y2)
     b2 = Y2 * x_true
-    ldiv!(y_gpu, prec, CuVector(b2))
+    ldiv!(y_gpu, prec, todev(backend, b2))
     @test norm(Y2 * Array(y_gpu) - b2) / norm(b2) <= 1e-10
     @test Array(prec.Y_csr.nzVal) == GradPower._csr_host_arrays(Y2)[3]
-    @test_throws DimensionMismatch ext.refresh_cudss_preconditioner!(prec, sparse(1.0I, n + 1, n + 1))
+    @test_throws DimensionMismatch GradPower.refresh_cudss_preconditioner!(prec, sparse(1.0I, n + 1, n + 1))
 end
 
-@testset "Batched dense LU matches CPU" begin
-    HAS_CUDA || return
-
-    ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
+@testset "Batched dense LU matches CPU ($(tgt.name))" for tgt in GPU_TEST_TARGETS
+    backend = tgt.backend
 
     w_k = 5
     n_clusters = 3
@@ -143,18 +110,18 @@ end
     end
 
     # GPU path
-    glu = ext.GpuBatchedLU(w_k, n_clusters, M)
+    glu = GradPower.GpuBatchedLU(backend, w_k, n_clusters, M)
     # Pack A and B into 3D arrays
     A_packed = zeros(Float64, w_k, w_k, batch)
     for b in 1:batch; A_packed[:, :, b] .= A_cpu[b]; end
-    copyto!(glu.A_packed, CuArray(A_packed))
+    copyto!(glu.A_packed, todev(backend, A_packed))
 
     B_packed = zeros(Float64, w_k, 2, batch)
     for b in 1:batch; B_packed[:, :, b] .= B_cpu[b]; end
-    copyto!(glu.B_packed, CuArray(B_packed))
+    copyto!(glu.B_packed, todev(backend, B_packed))
 
-    ext.gpu_batched_lu_factor!(glu)
-    ext.gpu_batched_lu_solve!(glu)
+    GradPower.gpu_batched_lu_factor!(glu)
+    GradPower.gpu_batched_lu_solve!(glu)
 
     B_result = Array(glu.B_packed)
     max_err = 0.0
@@ -165,10 +132,8 @@ end
     @test max_err <= 1e-12
 end
 
-@testset "GPU Schur operator matches CPU assembled S" begin
-    HAS_CUDA || return
-
-    ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
+@testset "GPU Schur operator matches CPU assembled S ($(tgt.name))" for tgt in GPU_TEST_TARGETS
+    backend = tgt.backend
 
     ps = from_psse(joinpath(@__DIR__, "..", "examples", "2bus.raw"),
                    joinpath(@__DIR__, "..", "examples", "2bus.dyr"))
@@ -195,7 +160,7 @@ end
     GradPower.assemble_schur!(sw, J0, ct, net_ptr)
 
     # GPU operator constructed from J (re-extracts A_k/B_k/C_k independently)
-    op = ext.GpuSchurOperator(sw, J0, ct, net_ptr)
+    op = GradPower.GpuSchurOperator(sw, J0, ct, net_ptr; backend)
     n_red = length(sw.reduced_idx)
 
     @test size(op) == (n_red, n_red)
@@ -207,8 +172,8 @@ end
         y_ref = zeros(n_red)
         mul!(y_ref, sw.S, x)
 
-        x_d = CuVector(x)
-        y_d = CUDA.zeros(Float64, n_red)
+        x_d = todev(backend, x)
+        y_d = GradPower._dzeros(backend, Float64, n_red)
         mul!(y_d, op, x_d)
         y_gpu = Array(y_d)
 
@@ -220,10 +185,8 @@ end
 # must accumulate them without a data race (ACTIVSg cases have hundreds of
 # such buses). testdata/ieee9_multiload adds loads 5/'2', 5/'3', 8/'2' to
 # ieee9_v33 and splits generator 2 into two machines (two clusters on bus 2).
-@testset "GPU with several devices per bus matches CPU ($(nameof(typeof(ls))))" for ls in GPU_SOLVERS
-    HAS_CUDA || return
-    ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
-
+@testset "GPU with several devices per bus matches CPU ($(tgt.name), $(nameof(typeof(ls))))" for tgt in GPU_TEST_TARGETS, ls in tgt.solvers
+    backend = tgt.backend
     ps = from_psse(joinpath(@__DIR__, "testdata", "ieee9_multiload.raw"),
                    joinpath(@__DIR__, "testdata", "ieee9_multiload_gov.dyr"))
     GradPower.build_network!(ps); GradPower.runpf!(ps)
@@ -240,10 +203,10 @@ end
     J = GradPower.preallocate_jacobian(ps)
     GradPower.beuler_jac!(J, zp, dp.zvec, dp.uvec, dp.pvec, ps, dyn.diff_dim, dt)
     M = 3
-    gbl = ext.GpuBatchedLayout(dp, ps, M; linear_solver = ls)
-    copyto!(gbl.zold, CuMatrix(repeat(permutedims(dp.zvec), M)))
-    copyto!(gbl.z, CuMatrix(repeat(permutedims(zp), M)))
-    ext._beuler_jac_all_scenarios_gpu!(gbl, dyn, L, dt)
+    gbl = GradPower.GpuBatchedLayout(dp, ps, M; backend, linear_solver = ls)
+    copyto!(gbl.zold, todev(backend, repeat(permutedims(dp.zvec), M)))
+    copyto!(gbl.z, todev(backend, repeat(permutedims(zp), M)))
+    GradPower._beuler_jac_all_scenarios_gpu!(gbl, dyn, L, dt)
     Jg = Array(gbl.J_nzval)
     for m in 1:M
         @test maximum(abs.(Jg[m, :] .- nonzeros(J))) < 1e-12
@@ -253,18 +216,17 @@ end
     z0 = copy(dp.zvec)
     add_event!(ps, GradPower.ContingencyEvent(4, 0.02, 0.1, 0.2))
     _, tr_cpu = integrate!(dp, ps, 0.5; jacobian_reuse = false, predictor = false)
-    for f in (ext.integrate_gpu_cudss!, ext.integrate_gpu_schur_cudss!)
+    for f in (GradPower.integrate_gpu_cudss!, GradPower.integrate_gpu_schur_cudss!)
         dp.zvec .= z0
-        g1 = ext.GpuBatchedLayout(dp, ps, 1; linear_solver = ls)
+        g1 = GradPower.GpuBatchedLayout(dp, ps, 1; backend, linear_solver = ls)
         _, tr = f(g1, ps, 0.5)
         @test maximum(abs.(tr[1] .- tr_cpu)) < 1e-6
     end
     empty!(ps.dynamic.events)
 end
 
-@testset "GENROU mech_input = :power on GPU ($(nameof(typeof(ls))))" for ls in GPU_SOLVERS
-    HAS_CUDA || return
-    ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
+@testset "GENROU mech_input = :power on GPU ($(tgt.name), $(nameof(typeof(ls))))" for tgt in GPU_TEST_TARGETS, ls in tgt.solvers
+    backend = tgt.backend
     ps = from_psse(joinpath(@__DIR__, "..", "examples", "ieee9_v33.raw"),
                    joinpath(@__DIR__, "..", "examples", "ieee9bus_gov.dyr"); mech_input = :power)
     GradPower.build_network!(ps)
@@ -275,15 +237,13 @@ end
     add_event!(ps, GradPower.ContingencyEvent(7, 0.02, 0.1, 0.2))
     _, tr_cpu = integrate!(dp, ps, 0.5; jacobian_reuse = false, predictor = false)
     dp.zvec .= z0
-    g1 = ext.GpuBatchedLayout(dp, ps, 1; linear_solver = ls)
-    _, tr = ext.integrate_gpu_cudss!(g1, ps, 0.5)
+    g1 = GradPower.GpuBatchedLayout(dp, ps, 1; backend, linear_solver = ls)
+    _, tr = GradPower.integrate_gpu_cudss!(g1, ps, 0.5)
     @test maximum(abs.(tr[1] .- tr_cpu)) < 1e-6
 end
 
-@testset "KA CUDA kernel dispatch — single-scenario residual" begin
-    HAS_CUDA || return
-
-    ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
+@testset "KA kernel dispatch — single-scenario residual ($(tgt.name))" for tgt in GPU_TEST_TARGETS
+    backend = tgt.backend
 
     ps = from_psse(joinpath(@__DIR__, "..", "examples", "2bus.raw"),
                    joinpath(@__DIR__, "..", "examples", "2bus.dyr"))
@@ -304,8 +264,8 @@ end
                                  dyn, ps.network.ybus_real, L)
 
     # GPU path: build GpuBatchedLayout with M=1, evaluate residual
-    gbl = ext.GpuBatchedLayout(dp, ps, 1)
-    ext._residual_all_scenarios_gpu!(gbl, dyn, L)
+    gbl = GradPower.GpuBatchedLayout(dp, ps, 1; backend)
+    GradPower._residual_all_scenarios_gpu!(gbl, dyn, L)
     f_gpu = Array(gbl.f)
 
     diff = maximum(abs, f_gpu[1, :] - f_ref)
@@ -316,10 +276,8 @@ end
 # GPU integration tests — trajectory accuracy against CPU reference
 # -----------------------------------------------------------------------
 
-@testset "integrate_gpu_cudss! accuracy ($(nameof(typeof(ls))))" for ls in GPU_SOLVERS
-    HAS_CUDA || return
-    ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
-
+@testset "integrate_gpu_cudss! accuracy ($(tgt.name), $(nameof(typeof(ls))))" for tgt in GPU_TEST_TARGETS, ls in tgt.solvers
+    backend = tgt.backend
     ps = from_psse(joinpath(@__DIR__, "..", "examples", "ieee9_v33.raw"),
                    joinpath(@__DIR__, "..", "examples", "ieee9bus_gov.dyr"))
     GradPower.build_network!(ps); GradPower.runpf!(ps)
@@ -335,8 +293,8 @@ end
     tvec_cpu, trajs_cpu = GradPower.integrate_batched!(bl, ps, 1.0; dt=1.0/120.0)
 
     for M in [1, 4]
-        gbl = ext.GpuBatchedLayout(dp, ps, M; linear_solver = ls)
-        tvec_gpu, trajs_gpu = ext.integrate_gpu_cudss!(gbl, ps, 1.0; dt=1.0/120.0)
+        gbl = GradPower.GpuBatchedLayout(dp, ps, M; backend, linear_solver = ls)
+        tvec_gpu, trajs_gpu = GradPower.integrate_gpu_cudss!(gbl, ps, 1.0; dt=1.0/120.0)
         for m in 1:M
             err = maximum(abs.(trajs_gpu[m] .- trajs_cpu[1]))
             @test err < 1e-5
@@ -347,10 +305,8 @@ end
 # Batches larger than MAX_UBATCH are split over several direct solvers (cuDSS
 # 0.8 uniform batches of >= 16 are an order of magnitude slower). Scenarios
 # differ (scaled loads) so a mix-up of chunk columns would show.
-@testset "Chunked batch solver: M > MAX_UBATCH matches single runs ($(nameof(typeof(ls))))" for ls in GPU_SOLVERS
-    HAS_CUDA || return
-    ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
-
+@testset "Chunked batch solver: M > MAX_UBATCH matches single runs ($(tgt.name), $(nameof(typeof(ls))))" for tgt in GPU_TEST_TARGETS, ls in tgt.solvers
+    backend = tgt.backend
     ps = from_psse(joinpath(@__DIR__, "..", "examples", "ieee9_v33.raw"),
                    joinpath(@__DIR__, "..", "examples", "ieee9bus_gov.dyr"))
     GradPower.build_network!(ps); GradPower.runpf!(ps)
@@ -367,20 +323,20 @@ end
         p
     end
 
-    M = ext.MAX_UBATCH + 5
-    nchunks = cld(M, ext._ubatch_chunk(ls, M))   # 2 for CUDSS, 1 otherwise
-    gbl = ext.GpuBatchedLayout(dp, ps, M; linear_solver = ls)
+    M = GradPower.MAX_UBATCH + 5
+    nchunks = cld(M, GradPower._ubatch_chunk(ls, M))   # 2 for CUDSS, 1 otherwise
+    gbl = GradPower.GpuBatchedLayout(dp, ps, M; backend, linear_solver = ls)
     @test length(gbl.cudss_solver_batched.solvers) == nchunks
     @test length(gbl.cudss_S_solver_batched.solvers) == nchunks
-    for f in (ext.integrate_gpu_cudss!, ext.integrate_gpu_schur_cudss!)
+    for f in (GradPower.integrate_gpu_cudss!, GradPower.integrate_gpu_schur_cudss!)
         dp.zvec .= z0
-        gb = ext.GpuBatchedLayout(dp, ps, M; linear_solver = ls)
-        copyto!(gb.p, CuMatrix(permutedims(reduce(hcat, scaled_p(m) for m in 1:M))))
+        gb = GradPower.GpuBatchedLayout(dp, ps, M; backend, linear_solver = ls)
+        copyto!(gb.p, todev(backend, permutedims(reduce(hcat, scaled_p(m) for m in 1:M))))
         _, trb = f(gb, ps, 0.5)
         @test maximum(abs.(trb[M] .- trb[1])) > 1e-3     # scenarios really differ
-        for m in (1, ext.MAX_UBATCH, ext.MAX_UBATCH + 1, M)  # both sides of the chunk edge
-            g1 = ext.GpuBatchedLayout(dp, ps, 1; linear_solver = ls)
-            copyto!(g1.p, CuMatrix(permutedims(scaled_p(m))))
+        for m in (1, GradPower.MAX_UBATCH, GradPower.MAX_UBATCH + 1, M)  # both sides of the chunk edge
+            g1 = GradPower.GpuBatchedLayout(dp, ps, 1; backend, linear_solver = ls)
+            copyto!(g1.p, todev(backend, permutedims(scaled_p(m))))
             _, tr1 = f(g1, ps, 0.5)
             @test maximum(abs.(trb[m] .- tr1[1])) < 1e-8
         end
@@ -388,10 +344,8 @@ end
     empty!(ps.dynamic.events)
 end
 
-@testset "integrate_gpu_schur_cudss! accuracy ($(nameof(typeof(ls))))" for ls in GPU_SOLVERS
-    HAS_CUDA || return
-    ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
-
+@testset "integrate_gpu_schur_cudss! accuracy ($(tgt.name), $(nameof(typeof(ls))))" for tgt in GPU_TEST_TARGETS, ls in tgt.solvers
+    backend = tgt.backend
     ps = from_psse(joinpath(@__DIR__, "..", "examples", "ieee9_v33.raw"),
                    joinpath(@__DIR__, "..", "examples", "ieee9bus_gov.dyr"))
     GradPower.build_network!(ps); GradPower.runpf!(ps)
@@ -406,8 +360,8 @@ end
     tvec_cpu, trajs_cpu = GradPower.integrate_batched!(bl, ps, 1.0; dt=1.0/120.0)
 
     for M in [1, 4]
-        gbl = ext.GpuBatchedLayout(dp, ps, M; linear_solver = ls)
-        tvec_gpu, trajs_gpu = ext.integrate_gpu_schur_cudss!(gbl, ps, 1.0; dt=1.0/120.0)
+        gbl = GradPower.GpuBatchedLayout(dp, ps, M; backend, linear_solver = ls)
+        tvec_gpu, trajs_gpu = GradPower.integrate_gpu_schur_cudss!(gbl, ps, 1.0; dt=1.0/120.0)
         for m in 1:M
             err = maximum(abs.(trajs_gpu[m] .- trajs_cpu[1]))
             @test err < 1e-5
@@ -415,10 +369,8 @@ end
     end
 end
 
-@testset "integrate_gpu_shared! accuracy ($(nameof(typeof(ls))))" for ls in GPU_SOLVERS
-    HAS_CUDA || return
-    ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
-
+@testset "integrate_gpu_shared! accuracy ($(tgt.name), $(nameof(typeof(ls))))" for tgt in GPU_TEST_TARGETS, ls in tgt.solvers
+    backend = tgt.backend
     ps = from_psse(joinpath(@__DIR__, "..", "examples", "ieee9_v33.raw"),
                    joinpath(@__DIR__, "..", "examples", "ieee9bus_gov.dyr"))
     GradPower.build_network!(ps); GradPower.runpf!(ps)
@@ -430,12 +382,12 @@ end
     GradPower.add_event!(ps, GradPower.ContingencyEvent(1, 0.02, 0.1, 0.2))
 
     # Exact Schur GPU as reference (not CPU integrate! which uses different norm)
-    gbl_ref = ext.GpuBatchedLayout(dp, ps, 1; linear_solver = ls)
-    tvec_ref, trajs_ref = ext.integrate_gpu_schur_cudss!(gbl_ref, ps, 1.0; dt=1.0/120.0)
+    gbl_ref = GradPower.GpuBatchedLayout(dp, ps, 1; backend, linear_solver = ls)
+    tvec_ref, trajs_ref = GradPower.integrate_gpu_schur_cudss!(gbl_ref, ps, 1.0; dt=1.0/120.0)
 
     for M in [1, 4]
-        gbl = ext.GpuBatchedLayout(dp, ps, M; linear_solver = ls)
-        tvec_gpu, trajs_gpu = ext.integrate_gpu_shared!(gbl, ps, 1.0; dt=1.0/120.0)
+        gbl = GradPower.GpuBatchedLayout(dp, ps, M; backend, linear_solver = ls)
+        tvec_gpu, trajs_gpu = GradPower.integrate_gpu_shared!(gbl, ps, 1.0; dt=1.0/120.0)
         for m in 1:M
             err = maximum(abs.(trajs_gpu[m] .- trajs_ref[1]))
             @test err < 1e-4
@@ -443,10 +395,8 @@ end
     end
 end
 
-@testset "integrate_gpu_shared_multi! per-scenario faults ($(nameof(typeof(ls))))" for ls in GPU_SOLVERS
-    HAS_CUDA || return
-    ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
-
+@testset "integrate_gpu_shared_multi! per-scenario faults ($(tgt.name), $(nameof(typeof(ls))))" for tgt in GPU_TEST_TARGETS, ls in tgt.solvers
+    backend = tgt.backend
     ps = from_psse(joinpath(@__DIR__, "..", "examples", "ieee9_v33.raw"),
                    joinpath(@__DIR__, "..", "examples", "ieee9bus_gov.dyr"))
     GradPower.build_network!(ps); GradPower.runpf!(ps)
@@ -464,15 +414,15 @@ end
     for bus in fault_buses
         empty!(ps.dynamic.events)
         GradPower.add_event!(ps, GradPower.ContingencyEvent(bus, 0.02, 0.1, 0.2))
-        gbl_one = ext.GpuBatchedLayout(dp, ps, 1; linear_solver = ls)
-        _, tr = ext.integrate_gpu_shared!(gbl_one, ps, 1.0; dt=1.0/120.0)
+        gbl_one = GradPower.GpuBatchedLayout(dp, ps, 1; backend, linear_solver = ls)
+        _, tr = GradPower.integrate_gpu_shared!(gbl_one, ps, 1.0; dt=1.0/120.0)
         push!(ref_trajs, tr[1])
     end
 
     # GPU: all 4 faults in one batched call
     empty!(ps.dynamic.events)
-    gbl = ext.GpuBatchedLayout(dp, ps, M; linear_solver = ls)
-    tvec_gpu, trajs_gpu = ext.integrate_gpu_shared_multi!(
+    gbl = GradPower.GpuBatchedLayout(dp, ps, M; backend, linear_solver = ls)
+    tvec_gpu, trajs_gpu = GradPower.integrate_gpu_shared_multi!(
         gbl, ps, 1.0, fault_buses, fill(0.02, M), 0.1, 0.2; dt=1.0/120.0)
 
     for m in 1:M
@@ -486,10 +436,8 @@ end
 # scenario; scenarios differ (scaled loads) so the global refactorization
 # decision is exercised with unequal convergence. Integrating the same layout
 # twice checks the persistent solver/descriptor state.
-@testset "GPU Jacobian reuse and predictor ($(nameof(typeof(ls))))" for ls in GPU_SOLVERS
-    HAS_CUDA || return
-    ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
-
+@testset "GPU Jacobian reuse and predictor ($(tgt.name), $(nameof(typeof(ls))))" for tgt in GPU_TEST_TARGETS, ls in tgt.solvers
+    backend = tgt.backend
     ps = from_psse(joinpath(@__DIR__, "..", "examples", "ieee9_v33.raw"),
                    joinpath(@__DIR__, "..", "examples", "ieee9bus_gov.dyr"))
     GradPower.build_network!(ps); GradPower.runpf!(ps)
@@ -512,10 +460,10 @@ end
     end
     dp.zvec .= z0; dp.pvec .= p0
 
-    for integ in (ext.integrate_gpu_cudss!, ext.integrate_gpu_schur_cudss!),
+    for integ in (GradPower.integrate_gpu_cudss!, GradPower.integrate_gpu_schur_cudss!),
         jr in (false, true), pr in (false, true)
-        gbl = ext.GpuBatchedLayout(dp, ps, M; linear_solver = ls)
-        pm = CuMatrix(permutedims(reduce(hcat, scaled_p(m) for m in 1:M)))
+        gbl = GradPower.GpuBatchedLayout(dp, ps, M; backend, linear_solver = ls)
+        pm = todev(backend, permutedims(reduce(hcat, scaled_p(m) for m in 1:M)))
         z0m = copy(gbl.z)
         for rep in 1:2                      # second call reuses the layout
             copyto!(gbl.z, z0m); copyto!(gbl.p, pm)
@@ -531,25 +479,24 @@ end
     dyn = ps.dynamic; L = dyn.layout
     empty!(dyn.events)
     GradPower.add_event!(ps, GradPower.ContingencyEvent(4, 1e-3, 0.1, 0.2))
-    gbl = ext.GpuBatchedLayout(dp, ps, 1; linear_solver = ls)
+    gbl = GradPower.GpuBatchedLayout(dp, ps, 1; backend, linear_solver = ls)
     gbl.z .+= 1e-3
     reuse = GradPower.JacobianReuse(true)
-    @test ext._newton_step_cudss_gpu!(gbl, dyn, L, 0.0; reuse = reuse, zstart = similar(gbl.z))
+    @test GradPower._newton_step_cudss_gpu!(gbl, dyn, L, 0.0; reuse = reuse, zstart = similar(gbl.z))
     GradPower.activate!(dyn.events[1])           # stiff fault: factorization is stale
-    CUDA.@allowscalar gbl.event_status[1] = true
+    copyto!(gbl.event_status, [true])
     z1 = copy(gbl.z)
-    @test !ext._newton_loop_cudss_gpu!(gbl, dyn, L, 0.0, reuse, true, 2, 1e-10)  # stale J alone fails
+    @test !GradPower._newton_loop_cudss_gpu!(gbl, dyn, L, 0.0, reuse, true, 2, 1e-10)  # stale J alone fails
     copyto!(gbl.z, z1)
-    @test ext._newton_step_cudss_gpu!(gbl, dyn, L, 0.0; itermax = 2, reuse = reuse,
+    @test GradPower._newton_step_cudss_gpu!(gbl, dyn, L, 0.0; itermax = 2, reuse = reuse,
                                       zstart = similar(gbl.z))                   # retry succeeds
     GradPower.deactivate!(dyn.events[1])
     empty!(ps.dynamic.events)
 end
 
-@testset "CUDSSBackend and SparseDirectSolverBackend agree" begin
-    (HAS_CUDA && length(GPU_SOLVERS) == 2) || return
-    ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
-
+@testset "CUDSSBackend and SparseDirectSolverBackend agree" for tgt in
+        filter(t -> t.name == "CUDA" && length(t.solvers) == 2, GPU_TEST_TARGETS)
+    backend = tgt.backend
     ps = from_psse(joinpath(@__DIR__, "..", "examples", "ieee9_v33.raw"),
                    joinpath(@__DIR__, "..", "examples", "ieee9bus_gov.dyr"))
     GradPower.build_network!(ps); GradPower.runpf!(ps)
@@ -565,9 +512,9 @@ end
     @test GradPower.default_gpu_backend(GradPower.SDS_MIN_BATCH - 1) isa CUDSSBackend
     @test GradPower.default_gpu_backend(GradPower.SDS_MIN_BATCH) isa SparseDirectSolverBackend
 
-    for integ in (ext.integrate_gpu_cudss!, ext.integrate_gpu_schur_cudss!), M in (1, 4)
-        gbl_c = ext.GpuBatchedLayout(dp, ps, M; linear_solver = CUDSSBackend())
-        gbl_s = ext.GpuBatchedLayout(dp, ps, M; linear_solver = SparseDirectSolverBackend())
+    for integ in (GradPower.integrate_gpu_cudss!, GradPower.integrate_gpu_schur_cudss!), M in (1, 4)
+        gbl_c = GradPower.GpuBatchedLayout(dp, ps, M; backend, linear_solver = CUDSSBackend())
+        gbl_s = GradPower.GpuBatchedLayout(dp, ps, M; backend, linear_solver = SparseDirectSolverBackend())
         @test gbl_s.linear_solver isa SparseDirectSolverBackend
         _, trajs_c = integ(gbl_c, ps, 1.0; dt=1.0/120.0)
         _, trajs_s = integ(gbl_s, ps, 1.0; dt=1.0/120.0)
@@ -579,42 +526,42 @@ end
     # Large batch: the default layout uses SparseDirectSolver and agrees with
     # cuDSS (the factored flag drives factorization -> refactorization).
     M = GradPower.SDS_MIN_BATCH
-    gbl_d = ext.GpuBatchedLayout(dp, ps, M)
+    gbl_d = GradPower.GpuBatchedLayout(dp, ps, M; backend)
     @test gbl_d.linear_solver isa SparseDirectSolverBackend
-    gbl_c = ext.GpuBatchedLayout(dp, ps, M; linear_solver = CUDSSBackend())
-    _, trajs_d = ext.integrate_gpu_schur_cudss!(gbl_d, ps, 0.4)
-    _, trajs_c = ext.integrate_gpu_schur_cudss!(gbl_c, ps, 0.4)
+    gbl_c = GradPower.GpuBatchedLayout(dp, ps, M; backend, linear_solver = CUDSSBackend())
+    _, trajs_d = GradPower.integrate_gpu_schur_cudss!(gbl_d, ps, 0.4)
+    _, trajs_c = GradPower.integrate_gpu_schur_cudss!(gbl_c, ps, 0.4)
     @test gbl_d.cudss_S_solver_batched.factored[]
     @test maximum(maximum(abs, trajs_d[m] .- trajs_c[m]) for m in 1:M) < 1e-6
 end
 
-@testset "GPU integrators refuse CPU-only events" begin
+@testset "GPU integrators refuse CPU-only events ($(tgt.name))" for tgt in GPU_TEST_TARGETS
+    backend = tgt.backend
     ps = from_psse(joinpath(@__DIR__, "..", "examples", "ieee9_v33.raw"),
                    joinpath(@__DIR__, "..", "examples", "ieee9bus_gov.dyr"))
     GradPower.build_network!(ps); GradPower.runpf!(ps)
     dp = GradPower.DynamicProblem(ps); GradPower.initialize_dynamics!(dp, ps)
-    ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
-    gbl = ext.GpuBatchedLayout(dp, ps, 2)
+    gbl = GradPower.GpuBatchedLayout(dp, ps, 2; backend)
     li = findfirst(d -> d.dtype isa GradPower.ZIPLoad, ps.dynamic.devices)
     add_load_step_event!(ps, LoadStepEvent(li, 0.1, 1.2))
-    @test_throws ArgumentError ext.integrate_gpu_cudss!(gbl, ps, 0.2)
-    @test_throws ArgumentError ext.integrate_gpu_schur_cudss!(gbl, ps, 0.2)
-    @test_throws ArgumentError ext.integrate_gpu_shared_multi!(gbl, ps, 0.2, [4, 5],
+    @test_throws ArgumentError GradPower.integrate_gpu_cudss!(gbl, ps, 0.2)
+    @test_throws ArgumentError GradPower.integrate_gpu_schur_cudss!(gbl, ps, 0.2)
+    @test_throws ArgumentError GradPower.integrate_gpu_shared_multi!(gbl, ps, 0.2, [4, 5],
                                                                [0.02, 0.02], 0.05, 0.1)
     empty!(ps.dynamic.load_step_events)
     GradPower.add_trip_event!(ps, GradPower.create_trip_line_event(ps, 4, 5, 0.05))
-    @test_throws ArgumentError ext.integrate_gpu_cudss!(gbl, ps, 0.2)
+    @test_throws ArgumentError GradPower.integrate_gpu_cudss!(gbl, ps, 0.2)
     empty!(ps.dynamic.trip_events)
     add_event!(ps, ContingencyEvent(4, 0.01, 0.05, 0.1; xfault = 0.05))   # reactive fault
-    @test_throws ArgumentError ext.integrate_gpu_cudss!(gbl, ps, 0.2)
-    @test_throws ArgumentError ext.integrate_gpu_shared!(gbl, ps, 0.2)
+    @test_throws ArgumentError GradPower.integrate_gpu_cudss!(gbl, ps, 0.2)
+    @test_throws ArgumentError GradPower.integrate_gpu_shared!(gbl, ps, 0.2)
     empty!(ps.dynamic.events)
 end
 
-@testset "GPU recorder: save_every / save_idxs / save_eltype ($(nameof(typeof(ls))))" for ls in GPU_SOLVERS
+@testset "GPU recorder: save_every / save_idxs / save_eltype ($(tgt.name), $(nameof(typeof(ls))))" for tgt in GPU_TEST_TARGETS, ls in tgt.solvers
+    backend = tgt.backend
     # Every reduced output equals the matching slice of the full output (up
     # to cuDSS run-to-run noise); shapes, times and element types exactly.
-    ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
     ps = from_psse(joinpath(@__DIR__, "..", "examples", "ieee9_v33.raw"),
                    joinpath(@__DIR__, "..", "examples", "ieee9bus_gov.dyr"))
     GradPower.build_network!(ps); GradPower.runpf!(ps)
@@ -623,8 +570,8 @@ end
     n = length(dp.zvec); M = 3; tf = 0.5           # 60 steps
     net = ps.dynamic.diff_dim + ps.dynamic.alg_dim
     rows = vcat(collect(net+1:n), GradPower.gen_speeds(ps))
-    newgbl() = ext.GpuBatchedLayout(dp, ps, M; linear_solver = ls)
-    for integ in (ext.integrate_gpu_cudss!, ext.integrate_gpu_schur_cudss!)
+    newgbl() = GradPower.GpuBatchedLayout(dp, ps, M; backend, linear_solver = ls)
+    for integ in (GradPower.integrate_gpu_cudss!, GradPower.integrate_gpu_schur_cudss!)
         tv, full = integ(newgbl(), ps, tf)
         @test length(tv) == 61 && all(size(full[m]) == (n, 61) for m in 1:M)
         for (kw, cols, rr, T) in (((; save_every = 7), 1:7:61, 1:n, Float64),
@@ -646,21 +593,19 @@ end
         @test_throws ArgumentError integ(newgbl(), ps, tf; save_idxs = [n + 1])
     end
     # shared-factor integrators take the same options
-    tv, full = ext.integrate_gpu_shared!(newgbl(), ps, tf)
-    tvs, red = ext.integrate_gpu_shared!(newgbl(), ps, tf; save_idxs = rows, save_every = 4)
+    tv, full = GradPower.integrate_gpu_shared!(newgbl(), ps, tf)
+    tvs, red = GradPower.integrate_gpu_shared!(newgbl(), ps, tf; save_idxs = rows, save_every = 4)
     @test tvs == tv[1:4:61] && maximum(maximum(abs.(red[m] .- full[m][rows, 1:4:61])) for m in 1:M) < 1e-7
     empty!(ps.dynamic.events)
-    tv, full = ext.integrate_gpu_shared_multi!(newgbl(), ps, tf, [4, 5, 7], [0.02, 0.02, 0.02], 0.1, 0.2)
-    tvs, red = ext.integrate_gpu_shared_multi!(newgbl(), ps, tf, [4, 5, 7], [0.02, 0.02, 0.02], 0.1, 0.2;
+    tv, full = GradPower.integrate_gpu_shared_multi!(newgbl(), ps, tf, [4, 5, 7], [0.02, 0.02, 0.02], 0.1, 0.2)
+    tvs, red = GradPower.integrate_gpu_shared_multi!(newgbl(), ps, tf, [4, 5, 7], [0.02, 0.02, 0.02], 0.1, 0.2;
                                               save_every = 5, save_eltype = Float32)
     @test tvs == tv[1:5:61] && all(eltype(r) == Float32 for r in red)
     @test maximum(maximum(abs.(Float64.(red[m]) .- Float32.(full[m][:, 1:5:61]))) for m in 1:M) < 1e-5
 end
 
-@testset "GPU Crank–Nicolson, Backward Euler, and event_be_steps ($(nameof(typeof(ls))))" for ls in GPU_SOLVERS
-    HAS_CUDA || return
-    ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
-
+@testset "GPU Crank–Nicolson, Backward Euler, and event_be_steps ($(tgt.name), $(nameof(typeof(ls))))" for tgt in GPU_TEST_TARGETS, ls in tgt.solvers
+    backend = tgt.backend
     ps = from_psse(joinpath(@__DIR__, "..", "examples", "ieee9_v33.raw"),
                    joinpath(@__DIR__, "..", "examples", "ieee9bus_gov.dyr"))
     GradPower.build_network!(ps); GradPower.runpf!(ps)
@@ -669,13 +614,13 @@ end
     z0 = copy(dp.zvec); p0 = copy(dp.pvec)
 
     # Argument validation on all 4 GPU integrators
-    g1 = ext.GpuBatchedLayout(dp, ps, 1; linear_solver = ls)
-    for integ in (ext.integrate_gpu_cudss!, ext.integrate_gpu_schur_cudss!, ext.integrate_gpu_shared!)
+    g1 = GradPower.GpuBatchedLayout(dp, ps, 1; backend, linear_solver = ls)
+    for integ in (GradPower.integrate_gpu_cudss!, GradPower.integrate_gpu_schur_cudss!, GradPower.integrate_gpu_shared!)
         @test_throws ArgumentError integ(g1, ps, 0.1; integrator = :rk4)
         @test_throws ArgumentError integ(g1, ps, 0.1; event_be_steps = -1)
     end
-    @test_throws ArgumentError ext.integrate_gpu_shared_multi!(g1, ps, 0.1, [4], [0.02], 0.05, 0.08; integrator = :rk4)
-    @test_throws ArgumentError ext.integrate_gpu_shared_multi!(g1, ps, 0.1, [4], [0.02], 0.05, 0.08; event_be_steps = -1)
+    @test_throws ArgumentError GradPower.integrate_gpu_shared_multi!(g1, ps, 0.1, [4], [0.02], 0.05, 0.08; integrator = :rk4)
+    @test_throws ArgumentError GradPower.integrate_gpu_shared_multi!(g1, ps, 0.1, [4], [0.02], 0.05, 0.08; event_be_steps = -1)
 
     # Fault trajectory parity vs CPU for :crank_nicolson (default), :backward_euler,
     # and CN with event_be_steps = 2 across all 4 GPU integrators
@@ -688,13 +633,13 @@ end
     @test maximum(abs.(tr_cn .- tr_be)) > 1e-4
 
     dp.zvec .= z0
-    newgbl(M) = ext.GpuBatchedLayout(dp, ps, M; linear_solver = ls)
-    for integ in (ext.integrate_gpu_cudss!, ext.integrate_gpu_schur_cudss!, ext.integrate_gpu_shared!)
+    newgbl(M) = GradPower.GpuBatchedLayout(dp, ps, M; backend, linear_solver = ls)
+    for integ in (GradPower.integrate_gpu_cudss!, GradPower.integrate_gpu_schur_cudss!, GradPower.integrate_gpu_shared!)
         _, tr_def = integ(newgbl(2), ps, tf)
         _, tr_gcn = integ(newgbl(2), ps, tf; integrator = :crank_nicolson)
         _, tr_gbe = integ(newgbl(2), ps, tf; integrator = :backward_euler)
         _, tr_g2  = integ(newgbl(2), ps, tf; integrator = :crank_nicolson, event_be_steps = 2)
-        tol = integ === ext.integrate_gpu_shared! ? 1e-4 : 1e-6
+        tol = integ === GradPower.integrate_gpu_shared! ? 1e-4 : 1e-6
         for m in 1:2
             @test maximum(abs.(tr_def[m] .- tr_cn)) < tol
             @test maximum(abs.(tr_gcn[m] .- tr_cn)) < tol
@@ -722,7 +667,7 @@ end
     for (tag, kw) in ((:cn, (;)),
                       (:be, (; integrator = :backward_euler)),
                       (:cn_be2, (; integrator = :crank_nicolson, event_be_steps = 2)))
-        _, tr_m = ext.integrate_gpu_shared_multi!(newgbl(2), ps, tf, fault_buses, rfaults, 0.1, 0.2; kw...)
+        _, tr_m = GradPower.integrate_gpu_shared_multi!(newgbl(2), ps, tf, fault_buses, rfaults, 0.1, 0.2; kw...)
         for m in 1:2
             @test maximum(abs.(tr_m[m] .- cpu_multi[tag][m])) < 1e-4
         end
@@ -737,8 +682,8 @@ end
     zref = integrate!(dp, ps, 0.5; dt = 1/1920, integrator = :crank_nicolson)[2][:, end]
     dp.zvec .= z0
     function gpu_err(method, hh)
-        gb = ext.GpuBatchedLayout(dp, ps, 1; linear_solver = ls)
-        _, tr = ext.integrate_gpu_schur_cudss!(gb, ps, 0.5; dt = hh, integrator = method)
+        gb = GradPower.GpuBatchedLayout(dp, ps, 1; backend, linear_solver = ls)
+        _, tr = GradPower.integrate_gpu_schur_cudss!(gb, ps, 0.5; dt = hh, integrator = method)
         return maximum(abs.(tr[1][:, end] .- zref))
     end
     hs = (1/40, 1/80, 1/160)
@@ -748,6 +693,25 @@ end
     @test all(1.7 .< ebe[1:2] ./ ebe[2:3] .< 2.3)
     @test ecn[end] < ebe[end] / 10
     dp.pvec .= p0
+end
+
+# Callers written against the CUDA extension (`ext = Base.get_extension(GradPower,
+# :GradPowerCUDAExt); ext.GpuBatchedLayout(...)`) must keep working: the extension
+# exposes the GradPower objects under the same names. Runs whenever CUDA.jl is
+# loaded, with or without a device.
+@testset "CUDA extension exposes the GradPower GPU names" begin
+    ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
+    ext === nothing && return
+    for name in (:GpuBatchedLayout, :CuDSSPreconditioner, :refresh_cudss_preconditioner!,
+                 :GpuSchurOperator, :GpuBatchedLU, :gpu_batched_lu_factor!, :gpu_batched_lu_solve!,
+                 :integrate_gpu_cudss!, :integrate_gpu_schur_cudss!, :integrate_gpu_shared!,
+                 :integrate_gpu_shared_multi!, :MAX_UBATCH, :_ubatch_chunk,
+                 :_residual_all_scenarios_gpu!, :_jacobian_all_scenarios_gpu!,
+                 :_beuler_jac_all_scenarios_gpu!, :_newton_step_cudss_gpu!, :_newton_loop_cudss_gpu!)
+        @test getfield(ext, name) === getfield(GradPower, name)
+    end
+    @test ext.CUDA === Base.loaded_modules[Base.PkgId(Base.UUID("052768ef-5323-5732-b1bb-66c8b64840ba"), "CUDA")]
+    @test ext._functional_backend in GradPower._GPU_BACKENDS
 end
 
 end # @testset "gpu_backend"

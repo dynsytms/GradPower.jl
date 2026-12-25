@@ -18,6 +18,9 @@ jobs:
       - uses: julia-actions/cache@v2
 
       - name: Run tests
+        env:
+          # run the GPU integrators on the KernelAbstractions CPU backend
+          GRADPOWER_TEST_KA_CPU: "1"
         run: julia --project=. -e 'using Pkg; Pkg.test()'
 
   headlessplot:
