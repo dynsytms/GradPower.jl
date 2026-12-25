@@ -695,6 +695,108 @@ end
     dp.pvec .= p0
 end
 
+# Every device model with a device kernel: GENROU, ZIPLoad, IEESGO, TGOV1, SEXS,
+# ESDC1A, IEEEST and StaticGenerator. Residual and Jacobian at a perturbed state
+# against the CPU, then a fault trajectory on the Schur and shared-factor paths.
+@testset "All device models on the device ($(tgt.name), $(nameof(typeof(ls))))" for tgt in GPU_TEST_TARGETS, ls in tgt.solvers
+    backend = tgt.backend
+    ex = joinpath(@__DIR__, "..", "examples")
+    # ieee9 where generator 3 has no dynamic record: it becomes a StaticGenerator
+    dir = mktempdir()
+    cp(joinpath(ex, "ieee9_v33.raw"), joinpath(dir, "sg.raw"))
+    lines = readlines(joinpath(ex, "ieee9bus.dyr"))
+    g3 = findfirst(l -> occursin(r"^3\s+'GENROU'", l), lines)
+    write(joinpath(dir, "sg.dyr"), join(lines[1:g3-1], "\n") * "\n")
+
+    cases = [(joinpath(ex, "2bus.raw"), joinpath(ex, "2bus_SEXS.dyr"), :sexs, 1),
+             (joinpath(ex, "2bus.raw"), joinpath(ex, "2bus_ESDC1A.dyr"), :esdc1a, 1),
+             (joinpath(ex, "2bus.raw"), joinpath(ex, "2bus_TGOV1.dyr"), :tgov1, 1),
+             (joinpath(ex, "2bus.raw"), joinpath(ex, "2bus_IEESGO.dyr"), :ieesgo, 1),
+             (joinpath(ex, "2bus.raw"), joinpath(ex, "2bus_IEEEST.dyr"), :ieeest, 1),
+             (joinpath(dir, "sg.raw"), joinpath(dir, "sg.dyr"), :static_gen, 7)]
+    covered = Set{Symbol}()
+    for (raw, dyr, model, fault_bus) in cases
+        ps = from_psse(raw, dyr)
+        GradPower.build_network!(ps); GradPower.runpf!(ps)
+        dp = GradPower.DynamicProblem(ps)
+        GradPower.initialize_dynamics!(dp, ps)
+        dyn = ps.dynamic; L = dyn.layout; dt = 1 / 120
+        @test getproperty(L, model).n > 0
+        for name in (:genrou, :zipload, :ieesgo, :tgov1, :sexs, :esdc1a, :ieeest, :static_gen)
+            getproperty(L, name).n > 0 && push!(covered, name)
+        end
+        z0 = copy(dp.zvec)
+        M = 2
+
+        # residual and Jacobian at a perturbed state
+        zp = z0 .+ 1e-3 .* sin.(1:length(z0))
+        f_ref = zeros(length(z0))
+        GradPower.beuler!(f_ref, zp, z0, dp.uvec, dp.pvec, ps, dyn.diff_dim, dt)
+        J = GradPower.preallocate_jacobian(ps)
+        GradPower.beuler_jac!(J, zp, z0, dp.uvec, dp.pvec, ps, dyn.diff_dim, dt)
+        gbl = GradPower.GpuBatchedLayout(dp, ps, M; backend, linear_solver = ls)
+        copyto!(gbl.zold, todev(backend, repeat(permutedims(z0), M)))
+        copyto!(gbl.z, todev(backend, repeat(permutedims(zp), M)))
+        GradPower._beuler_all_scenarios_gpu!(gbl, dyn, L, dt)
+        GradPower._beuler_jac_all_scenarios_gpu!(gbl, dyn, L, dt)
+        f_dev = Array(gbl.f); J_dev = Array(gbl.J_nzval)
+        @test maximum(maximum(abs, f_dev[m, :] .- f_ref) for m in 1:M) < 1e-12
+        @test maximum(maximum(abs, J_dev[m, :] .- nonzeros(J)) for m in 1:M) < 1e-12
+
+        # fault trajectory
+        add_event!(ps, GradPower.ContingencyEvent(fault_bus, 0.05, 0.1, 0.2))
+        dp.zvec .= z0
+        _, ref = integrate!(dp, ps, 0.4; jacobian_reuse = false, predictor = false)
+        dp.zvec .= z0
+        for (integ, tol) in ((GradPower.integrate_gpu_schur_cudss!, 1e-6), (GradPower.integrate_gpu_shared!, 1e-5))
+            g = GradPower.GpuBatchedLayout(dp, ps, M; backend, linear_solver = ls)
+            _, tr = integ(g, ps, 0.4)
+            @test maximum(maximum(abs, tr[m] .- ref) for m in 1:M) < tol
+        end
+        empty!(ps.dynamic.events)
+    end
+    @test covered == Set([:genrou, :zipload, :ieesgo, :tgov1, :sexs, :esdc1a, :ieeest, :static_gen])
+end
+
+# IEEE 39 with governors: 18 structurally zero diagonal entries in the monolithic
+# Jacobian. The Schur-reduced paths (the primary device path) must reproduce the
+# CPU KLU trajectories for one and several scenarios, with both integrators.
+@testset "IEEE39_gov Schur paths match CPU KLU ($(tgt.name), $(nameof(typeof(ls))))" for tgt in GPU_TEST_TARGETS, ls in tgt.solvers
+    backend = tgt.backend
+    ps = from_psse(joinpath(@__DIR__, "..", "examples", "IEEE39.raw"),
+                   joinpath(@__DIR__, "..", "examples", "IEEE39_gov.dyr"))
+    GradPower.build_network!(ps); GradPower.runpf!(ps)
+    dp = GradPower.DynamicProblem(ps)
+    GradPower.initialize_dynamics!(dp, ps)
+    z0 = copy(dp.zvec)
+    tf = 0.3
+    buses = [16, 4, 26, 21]
+    refs = Dict{Tuple{Symbol,Int},Matrix{Float64}}()
+    for method in (:crank_nicolson, :backward_euler), bus in buses
+        empty!(ps.dynamic.events)
+        add_event!(ps, GradPower.ContingencyEvent(bus, 0.02, 0.1, 0.2))
+        dp.zvec .= z0
+        refs[(method, bus)] = integrate!(dp, ps, tf; integrator = method, linear_solver = KLUBackend(),
+                                         jacobian_reuse = false, predictor = false)[2]
+    end
+    dp.zvec .= z0
+    newgbl(M) = GradPower.GpuBatchedLayout(dp, ps, M; backend, linear_solver = ls)
+    for method in (:crank_nicolson, :backward_euler), M in (1, 4, 16)
+        empty!(ps.dynamic.events)
+        add_event!(ps, GradPower.ContingencyEvent(buses[1], 0.02, 0.1, 0.2))
+        for integ in (GradPower.integrate_gpu_schur_cudss!, GradPower.integrate_gpu_shared!)
+            _, tr = integ(newgbl(M), ps, tf; integrator = method)
+            @test maximum(maximum(abs, tr[m] .- refs[(method, buses[1])]) for m in 1:M) < 1e-6
+        end
+        empty!(ps.dynamic.events)
+        fb = [buses[mod1(m, length(buses))] for m in 1:M]
+        _, tr = GradPower.integrate_gpu_shared_multi!(newgbl(M), ps, tf, fb, fill(0.02, M), 0.1, 0.2;
+                                                      integrator = method)
+        @test maximum(maximum(abs, tr[m] .- refs[(method, fb[m])]) for m in 1:M) < 1e-6
+    end
+    empty!(ps.dynamic.events)
+end
+
 # Callers written against the CUDA extension (`ext = Base.get_extension(GradPower,
 # :GradPowerCUDAExt); ext.GpuBatchedLayout(...)`) must keep working: the extension
 # exposes the GradPower objects under the same names. Runs whenever CUDA.jl is
