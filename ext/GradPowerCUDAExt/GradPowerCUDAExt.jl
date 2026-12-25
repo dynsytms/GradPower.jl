@@ -2,7 +2,7 @@ module GradPowerCUDAExt
 
 # CUDA.jl backend of the portable GPU integrators (src/gpu/). The data
 # structures, kernels and integrators live in GradPower; this extension
-# registers CUDABackend, selects the default sparse direct solver and can route
+# registers CUDABackend, selects the default sparse direct solver and routes
 # the batched dense LU to cuBLAS. The GradPower names are imported so that
 # `Base.get_extension(GradPower, :GradPowerCUDAExt).GpuBatchedLayout` etc. keep
 # working.
@@ -30,10 +30,12 @@ using GradPower: CuDSSPreconditioner, refresh_cudss_preconditioner!, GpuGenrouAr
     _recorder_output, _newton_step_cudss_gpu!, _newton_loop_cudss_gpu!, _add_to_row!,
     integrate_gpu_cudss!, integrate_gpu_schur_cudss!
 
-# The portable KernelAbstractions kernels are the default. Setting the
-# environment variable GRADPOWER_BATCHED_LU=cublas before loading selects
-# cuBLAS getrf/getrs_strided_batched! instead (for comparisons).
-const USE_CUBLAS_BATCHED_LU = Ref(false)
+# Batched dense LU of the cluster blocks: cuBLAS getrf/getrs_strided_batched!.
+# On an A100 the integrators are 1.1x to 2.7x (Schur) and up to 8.7x (shared
+# factor) slower with the portable KernelAbstractions kernels (IEEE 39, batches
+# of 1 to 1024). Setting the environment variable GRADPOWER_BATCHED_LU=ka before
+# loading selects those kernels instead (for comparisons).
+const USE_CUBLAS_BATCHED_LU = Ref(true)
 
 
 function GradPower._batched_lu_factor!(backend::CUDABackend, A::CuArray{Float64, 3},
@@ -41,8 +43,7 @@ function GradPower._batched_lu_factor!(backend::CUDABackend, A::CuArray{Float64,
     if USE_CUBLAS_BATCHED_LU[]
         CUDA.CUBLAS.getrf_strided_batched!(A, ipiv, info)
     else
-        invoke(GradPower._batched_lu_factor!,
-               Tuple{KernelAbstractions.Backend, Any, Any, Any, Integer}, backend, A, ipiv, info, w_k)
+        GradPower._batched_lu_factor_ka!(backend, A, ipiv, info, w_k)
     end
     return nothing
 end
@@ -52,8 +53,7 @@ function GradPower._batched_lu_solve!(backend::CUDABackend, A::CuArray{Float64, 
     if USE_CUBLAS_BATCHED_LU[]
         CUDA.CUBLAS.getrs_strided_batched!('N', A, B, ipiv)
     else
-        invoke(GradPower._batched_lu_solve!,
-               Tuple{KernelAbstractions.Backend, Any, Any, Any, Integer}, backend, A, B, ipiv, w_k)
+        GradPower._batched_lu_solve_ka!(backend, A, B, ipiv, w_k)
     end
     return nothing
 end
@@ -64,7 +64,7 @@ GradPower._default_linear_solver(::CUDABackend, M::Integer) = GradPower.default_
 _functional_backend() = CUDA.functional() ? CUDABackend() : nothing
 
 function __init__()
-    USE_CUBLAS_BATCHED_LU[] = lowercase(get(ENV, "GRADPOWER_BATCHED_LU", "ka")) == "cublas"
+    USE_CUBLAS_BATCHED_LU[] = lowercase(get(ENV, "GRADPOWER_BATCHED_LU", "cublas")) != "ka"
     GradPower._register_gpu_backend!(_functional_backend)
     return nothing
 end

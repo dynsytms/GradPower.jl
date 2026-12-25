@@ -79,13 +79,13 @@ end
 end
 
 """
-    _batched_lu_factor!(backend, A, ipiv, info, w_k)
+    _batched_lu_factor_ka!(backend, A, ipiv, info, w_k)
 
-Factor the `w_k × w_k` blocks `A[:, :, b]` in place with partial pivoting.
-`ipiv` is `w_k × batch`, `info` has one entry per block (0, or the first zero
-pivot column). A GPU extension may add a method for its backend.
+Factor the `w_k × w_k` blocks `A[:, :, b]` in place with partial pivoting,
+using the KernelAbstractions kernel. `ipiv` is `w_k × batch`, `info` has one
+entry per block (0, or the first zero pivot column).
 """
-function _batched_lu_factor!(backend::KernelAbstractions.Backend, A, ipiv, info, w_k::Integer)
+function _batched_lu_factor_ka!(backend::KernelAbstractions.Backend, A, ipiv, info, w_k::Integer)
     batch = size(A, 3)
     batch == 0 && return nothing
     batched_getrf_ka!(backend)(A, ipiv, info, Int(w_k); ndrange = batch)
@@ -94,12 +94,12 @@ function _batched_lu_factor!(backend::KernelAbstractions.Backend, A, ipiv, info,
 end
 
 """
-    _batched_lu_solve!(backend, A, B, ipiv, w_k)
+    _batched_lu_solve_ka!(backend, A, B, ipiv, w_k)
 
 Overwrite `B[:, :, b]` (`w_k × nrhs`) with `A_b⁻¹ B[:, :, b]`, using the
-factors and pivots of [`_batched_lu_factor!`](@ref).
+factors and pivots of [`_batched_lu_factor_ka!`](@ref).
 """
-function _batched_lu_solve!(backend::KernelAbstractions.Backend, A, B, ipiv, w_k::Integer)
+function _batched_lu_solve_ka!(backend::KernelAbstractions.Backend, A, B, ipiv, w_k::Integer)
     nrhs = size(B, 2)
     batch = size(B, 3)
     (batch == 0 || nrhs == 0) && return nothing
@@ -107,6 +107,21 @@ function _batched_lu_solve!(backend::KernelAbstractions.Backend, A, B, ipiv, w_k
     KernelAbstractions.synchronize(backend)
     return nothing
 end
+
+"""
+    _batched_lu_factor!(backend, A, ipiv, info, w_k)
+    _batched_lu_solve!(backend, A, B, ipiv, w_k)
+
+Batched dense LU used by the integrators. The generic methods run the
+KernelAbstractions kernels ([`_batched_lu_factor_ka!`](@ref),
+[`_batched_lu_solve_ka!`](@ref)); a GPU extension may add methods for its
+backend that call a vendor library (the CUDA extension uses cuBLAS).
+"""
+_batched_lu_factor!(backend::KernelAbstractions.Backend, A, ipiv, info, w_k::Integer) =
+    _batched_lu_factor_ka!(backend, A, ipiv, info, w_k)
+
+_batched_lu_solve!(backend::KernelAbstractions.Backend, A, B, ipiv, w_k::Integer) =
+    _batched_lu_solve_ka!(backend, A, B, ipiv, w_k)
 
 """
     GpuBatchedLU

@@ -1,6 +1,9 @@
 # KernelAbstractions batched dense LU (src/gpu/batched_lu.jl) against LAPACK.
 # Runs on the KernelAbstractions CPU backend, and on every functional GPU
-# backend whose package (CUDA, oneAPI) the caller has already loaded.
+# backend whose package (CUDA, oneAPI) the caller has already loaded. The
+# kernels are called directly (`_batched_lu_*_ka!`); the last test set checks
+# the hook the integrators use, which a GPU extension may route to a vendor
+# library.
 
 using LinearAlgebra
 
@@ -16,14 +19,16 @@ function _batched_lu_backends()
 end
 
 # Factor and solve on `backend`; returns host copies (factors, pivots, info, solution).
-function _batched_lu_run(backend, A::Array{Float64,3}, B::Array{Float64,3})
+function _batched_lu_run(backend, A::Array{Float64,3}, B::Array{Float64,3};
+                         factor! = GradPower._batched_lu_factor_ka!,
+                         solve! = GradPower._batched_lu_solve_ka!)
     w, _, batch = size(A)
     A_d = GradPower._to_device(backend, A)
     B_d = GradPower._to_device(backend, B)
     ipiv = GradPower._dzeros(backend, Int32, w, batch)
     info = GradPower._dzeros(backend, Int32, batch)
-    GradPower._batched_lu_factor!(backend, A_d, ipiv, info, w)
-    GradPower._batched_lu_solve!(backend, A_d, B_d, ipiv, w)
+    factor!(backend, A_d, ipiv, info, w)
+    solve!(backend, A_d, B_d, ipiv, w)
     return Array(A_d), Array(ipiv), Array(info), Array(B_d)
 end
 
@@ -130,8 +135,22 @@ end
     B = GradPower._dzeros(backend, Float64, 3, 2, 0)
     ipiv = GradPower._dzeros(backend, Int32, 3, 0)
     info = GradPower._dzeros(backend, Int32, 0)
-    @test GradPower._batched_lu_factor!(backend, A, ipiv, info, 3) === nothing
-    @test GradPower._batched_lu_solve!(backend, A, B, ipiv, 3) === nothing
+    @test GradPower._batched_lu_factor_ka!(backend, A, ipiv, info, 3) === nothing
+    @test GradPower._batched_lu_solve_ka!(backend, A, B, ipiv, 3) === nothing
+end
+
+@testset "integrator hook agrees with the kernels" begin
+    for (w, batch) in ((5, 12), (12, 256))
+        A = _batched_lu_blocks(w, batch; shift = 1)
+        B = randn(w, 2, batch)
+        F, ipiv, info, X = _batched_lu_run(backend, A, B)
+        Fh, ipivh, infoh, Xh = _batched_lu_run(backend, A, B; factor! = GradPower._batched_lu_factor!,
+                                               solve! = GradPower._batched_lu_solve!)
+        @test all(iszero, infoh)
+        @test ipivh == ipiv
+        @test maximum(abs, Fh .- F) < 1e-13 * 4.0 * w
+        @test maximum(abs, Xh .- X) < 1e-13
+    end
 end
 
 end
