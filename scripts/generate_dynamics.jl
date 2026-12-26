@@ -333,3 +333,4 @@ function main()
 end
 
 main()
+SIMULATES && DEVICE_NAME == "oneapi" && release_device_memory(oneAPI)

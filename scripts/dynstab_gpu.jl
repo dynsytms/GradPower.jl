@@ -62,6 +62,22 @@ function bind_device!(name::AbstractString, gpu_module, local_rank::Int=get_loca
 end
 
 """
+    release_device_memory(gpu_module)
+
+Free the device arrays that are no longer referenced now, instead of leaving
+them to the finalizers that run while Julia exits. With oneAPI.jl 2.12 those
+finalizers can run after the queue they wait on has been destroyed, and the
+process then crashes at exit, after its shard is written. Under `mpiexec` one
+crashed process makes the launcher kill the others, which may not be done.
+"""
+function release_device_memory(gpu_module)
+    GC.gc(true); GC.gc(true)
+    gpu_module.synchronize()
+    GC.gc(true)
+    return nothing
+end
+
+"""
     batch_groups(scenarios, batch_size) -> Vector{Vector{Int}}
 
 Indices of `scenarios` split into batches: scenarios of one batch share the
