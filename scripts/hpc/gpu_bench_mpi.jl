@@ -10,7 +10,7 @@
 #
 # Options (defaults in brackets):
 #   --backend  auto | cuda | oneapi | cpu        [auto; env GP_BACKEND]
-#   --case     ieee9 | ieee39 | activsg200 | activsg2000   [ieee39]
+#   --case     ieee9 | ieee39 | activsg200 | activsg2000 | activsg70k  [ieee39]
 #   --M        scenarios per GPU                 [512]
 #   --method   schur_cudss | shared | cpu        [schur_cudss]
 #   --solver   default | cudss | sds | klu       [default; env GP_SOLVER]

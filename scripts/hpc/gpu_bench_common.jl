@@ -19,6 +19,7 @@ const CASES = Dict(
     "ieee39"      => ("IEEE39.raw",      "IEEE39_gov.dyr",   16, EXDIR),
     "activsg200"  => ("ACTIVSg200.raw",  "ACTIVSg200.dyr",   49, CASEDIR),
     "activsg2000" => ("ACTIVSg2000.raw", "ACTIVSg2000.dyr",  50, CASEDIR),
+    "activsg70k"  => ("ACTIVSg70k.raw",  "ACTIVSg70k.dyr",   3,  CASEDIR),
 )
 
 # -----------------------------------------------------------------------
@@ -62,7 +63,9 @@ end
 
 # SparseDirectSolver.jl is the only device solver outside CUDA; on CUDA it is
 # loaded only when asked for, so that the default stays cuDSS-or-SDS by batch size.
-needs_sds(backend_name, solver_name) = solver_name == "sds" || backend_name != "cuda"
+# `--solver klu` (the `cpu` method only) needs no device solver at all.
+needs_sds(backend_name, solver_name) =
+    solver_name == "sds" || (backend_name != "cuda" && solver_name != "klu")
 
 const BACKEND_NAME = Ref("none")
 const BACKEND = Ref{Any}(nothing)

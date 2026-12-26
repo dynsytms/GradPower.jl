@@ -8,7 +8,7 @@
 #   --backend  auto | cuda | oneapi | cpu          [auto; env GP_BACKEND]
 #              (auto: CUDA.jl if installed, else oneAPI.jl, else the
 #              KernelAbstractions CPU backend)
-#   --case     ieee9 | ieee39 | activsg200 | activsg2000   [ieee39]
+#   --case     ieee9 | ieee39 | activsg200 | activsg2000 | activsg70k  [ieee39]
 #              (ACTIVSg files are read from $GP_CASES_DIR, default examples/)
 #   --M        comma-separated batch sizes         [1,16,64,256,1024,2048]
 #   --methods  schur_cudss | shared | cpu (csv)    [schur_cudss]
