@@ -5,6 +5,7 @@
 #
 # Overridable env vars:
 #   GP_ENV        Julia project holding GradPower + CUDA + CUDSS (default ~/gpenv)
+#   CUDSS_VERSION cuDSS redistributable to download (default 1.0.0.35_cuda13)
 #   CUDSS_ROOT    unpacked cuDSS redistributable   (default ~/cudss/libcudss-...)
 #   CUDA_LOCAL    local NVIDIA HPC SDK CUDA prefix (default 25.5 / 12.9)
 #
@@ -21,8 +22,9 @@ module load julia/1.12 2>/dev/null || module load julia 2>/dev/null || true
 export JULIA="${JULIA:-julia}"
 export GP_ENV="${GP_ENV:-$HOME/gpenv}"
 
-# cuDSS
-export CUDSS_VERSION="${CUDSS_VERSION:-0.8.0.10_cuda12}"
+# cuDSS. CUDSS.jl 1.x needs a cuDSS 1.x library built for the CUDA major version of the
+# runtime in use (13 with the system Julia preferences of Polaris).
+export CUDSS_VERSION="${CUDSS_VERSION:-1.0.0.35_cuda13}"
 export CUDSS_ROOT="${CUDSS_ROOT:-$HOME/cudss/libcudss-linux-x86_64-${CUDSS_VERSION}-archive}"
 export JULIA_CUDSS_LIBRARY_PATH="$CUDSS_ROOT/lib"
 

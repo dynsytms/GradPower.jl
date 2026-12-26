@@ -50,7 +50,13 @@ mkdir -p "$OUT"
 lfs setstripe -c "${STRIPE_COUNT:-4}" "$OUT" 2>/dev/null || echo "NOTE: lfs setstripe failed on $OUT (not Lustre?)"
 cp "$SWEEP" "$OUT/sweep.toml"
 
-"${JULIA:-julia}" --project="$GP_ENV" -e 'using Pkg; Pkg.add(["HDF5", "SHA", "TOML"]; io = devnull); using HDF5, CUDA, CUDSS, GradPower' >/dev/null
+# The Julia module of Polaris sets preferences that point HDF5.jl at a Cray HDF5
+# library, which is not present on every compute node: use the library of HDF5_jll.
+"${JULIA:-julia}" --project="$GP_ENV" -e 'using Pkg; Pkg.add(["HDF5", "HDF5_jll", "Preferences", "SHA", "TOML"]; io = devnull)
+    using Preferences
+    delete_preferences!(Base.UUID("f67ccb44-e63f-5c2f-98bd-6dc0ccc4ba2f"), "libhdf5", "libhdf5_hl"; block_inheritance = true, force = true)
+    delete_preferences!(Base.UUID("0234f1f7-429e-5d53-9886-15a909be8d59"), "libhdf5_path", "libhdf5_hl_path"; block_inheritance = true, force = true)' >/dev/null
+"${JULIA:-julia}" --project="$GP_ENV" -e 'using HDF5, CUDA, CUDSS, GradPower' >/dev/null
 
 echo "Generating: sweep=$SWEEP -> $OUT with $NRANKS ranks ($NODES node(s), $PPN GPUs per node), batch size $BATCH_SIZE"
 mpiexec -n "$NRANKS" --ppn "$PPN" --depth="$DEPTH" --cpu-bind depth \
