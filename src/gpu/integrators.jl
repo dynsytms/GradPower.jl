@@ -166,7 +166,7 @@ function integrate_gpu_shared!(
     sf_vi_l = 0
     if !isempty(events)
         ev = events[1]
-        sf_vr_l, sf_vi_l = _precompute_woodbury_gpu!(gbl, ev.bus, ev.rfault)
+        sf_vr_l, sf_vi_l = @_gpu_phase "fault update (Woodbury)" _precompute_woodbury_gpu!(gbl, ev.bus, ev.rfault)
     end
 
     # Refactor P at the current state of scenario 1 when the step's dt
@@ -183,7 +183,8 @@ function integrate_gpu_shared!(
         finally
             for (ev, st) in zip(events, status); ev.status = st; end
         end
-        isempty(events) || _precompute_woodbury_gpu!(gbl, events[1].bus, events[1].rfault)
+        isempty(events) ||
+            @_gpu_phase "fault update (Woodbury)" _precompute_woodbury_gpu!(gbl, events[1].bus, events[1].rfault)
         P_dt[] = dt_step
         return nothing
     end
@@ -437,7 +438,7 @@ function integrate_gpu_shared_multi!(
     _factor_shared_P_gpu!(gbl, dyn, L, hstep)
 
     # Precompute per-scenario Woodbury columns
-    _precompute_woodbury_multi_gpu!(gbl, fault_buses, rfaults)
+    @_gpu_phase "fault update (Woodbury)" _precompute_woodbury_multi_gpu!(gbl, fault_buses, rfaults)
     fault_jac_vr_pos, fault_jac_vi_pos = _precompute_per_scenario_jac_diag!(gbl, fault_buses)
 
     # All faults start inactive

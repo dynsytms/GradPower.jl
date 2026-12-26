@@ -836,6 +836,31 @@ end
         GradPower.gpu_profile!(false)
     end
     @test !GradPower.GPU_PROFILE[] && isempty(GradPower.gpu_profile_report())
+
+    # Shared-factor integrators: the factorization of the shared matrix and the
+    # fault update are phases too (they dominate on large networks).
+    for run_shared in (
+            () -> GradPower.integrate_gpu_shared!(
+                GradPower.GpuBatchedLayout(dp, ps, 2; backend, linear_solver = ls), ps, 0.3)[2],
+            () -> GradPower.integrate_gpu_shared_multi!(
+                GradPower.GpuBatchedLayout(dp, ps, 2; backend, linear_solver = ls), ps, 0.3,
+                [4, 5], [0.02, 0.03], 0.1, 0.2)[2])
+        ref = run_shared()
+        GradPower.gpu_profile!(true)
+        try
+            tr = run_shared()
+            phases = Dict(r.phase => r for r in GradPower.gpu_profile_report())
+            @test maximum(maximum(abs, tr[m] .- ref[m]) for m in 1:2) < 1e-9
+            for name in ("sparse factorization", "reduced matrix assembly", "fault update (Woodbury)",
+                         "sparse solve", "cluster blocks: LU factor", "output download")
+                @test haskey(phases, name)
+            end
+            @test phases["sparse factorization"].calls >= 1
+            @test phases["fault update (Woodbury)"].calls >= 1
+        finally
+            GradPower.gpu_profile!(false)
+        end
+    end
     empty!(ps.dynamic.events)
 end
 

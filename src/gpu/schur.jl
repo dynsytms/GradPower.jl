@@ -167,18 +167,22 @@ function _factor_shared_P_gpu!(
     S_nnz = gbl.S_nnz
     n_red = gbl.S_n
 
-    _beuler_jac_all_scenarios_gpu!(gbl, dyn, L, dt)
+    @_gpu_phase "Jacobian" _beuler_jac_all_scenarios_gpu!(gbl, dyn, L, dt)
     _schur_extract_and_factor_gpu!(gbl)
-    _schur_assemble_S_gpu!(gbl, 1)
 
-    kernel = csc_to_csr_single_ka!(backend)
-    kernel(gbl.sf_P_csr_nzval, gbl.S_nzval_gpu, gbl.csc_to_csr_perm_S;
-           ndrange=length(gbl.csc_to_csr_perm_S))
-    KernelAbstractions.synchronize(backend)
+    @_gpu_phase "reduced matrix assembly" begin
+        _schur_assemble_S_gpu!(gbl, 1)
+        kernel = csc_to_csr_single_ka!(backend)
+        kernel(gbl.sf_P_csr_nzval, gbl.S_nzval_gpu, gbl.csc_to_csr_perm_S;
+               ndrange=length(gbl.csc_to_csr_perm_S))
+        KernelAbstractions.synchronize(backend)
+    end
 
-    _tmp_x = _dzeros(backend, Float64, n_red)
-    _tmp_b = _dzeros(backend, Float64, n_red)
-    ds_execute!("factorization", gbl.sf_P_solver, _tmp_x, _tmp_b; asynchronous=false)
+    @_gpu_phase "sparse factorization" begin
+        _tmp_x = _dzeros(backend, Float64, n_red)
+        _tmp_b = _dzeros(backend, Float64, n_red)
+        ds_execute!("factorization", gbl.sf_P_solver, _tmp_x, _tmp_b; asynchronous=false)
+    end
     gbl.sf_P_factored[] = true
     return nothing
 end
