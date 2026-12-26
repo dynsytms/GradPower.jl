@@ -8,6 +8,9 @@ written to HDF5. It lives in `scripts/`:
 |:--|:--|
 | `scripts/generate_dynamics.jl` | the driver: reads a TOML sweep, shards across MPI/SLURM ranks, writes one HDF5 per rank |
 | `scripts/dynstab_io.jl` | the building blocks: case loading, load scaling, simulation, labels, HDF5 layout |
+| `scripts/dynstab_gpu.jl` | the batched path: many fault scenarios integrated together on one GPU |
+| `scripts/dynstab_manifest.jl` | the run manifest (`manifest.json`) |
+| `scripts/compare_dynstab.jl` | compares two runs of one sweep sample by sample |
 | `scripts/sweeps/*.toml` | sweep definitions |
 | `scripts/tutorial_generate_data.jl` | a commented single-process walkthrough |
 
@@ -165,6 +168,76 @@ screens its response to a small speed perturbation (`check_self_stability`).
 Passing that finite-duration check is not a mathematical stability proof.
 The dataset load scale is multiplicative (1 is the base case), unlike the
 additive CPF parameter whose base case is λ = 0.
+
+## Running on GPUs
+
+By default the driver simulates one scenario at a time on the CPU. With
+`--device cuda` (NVIDIA) or `--device oneapi` (Intel) it integrates batches of
+scenarios together on one GPU:
+
+```sh
+julia --project=<gpu environment> scripts/generate_dynamics.jl scripts/sweeps/ieee39_pilot.toml \
+      --device cuda --batch-size 64
+```
+
+| option | meaning |
+|:--|:--|
+| `--device cpu` | one scenario at a time with `integrate!` (default) |
+| `--device cuda` | batches on an NVIDIA GPU; the environment needs `CUDA` and `CUDSS` and/or `SparseDirectSolver` |
+| `--device oneapi` | batches on an Intel GPU; the environment needs `oneAPI` and `SparseDirectSolver` |
+| `--device ka-cpu` | the batched path on the KernelAbstractions CPU backend, to test it without a GPU |
+| `--batch-size M` | largest number of scenarios integrated together (default 64) |
+| `--solver` | `default`, `cudss` or `sds`: the sparse direct solver on the device |
+
+A batch holds scenarios of one operating point that share the fault timing
+(`t_on` and the duration); fault bus and resistance differ per scenario
+(`integrate_gpu_shared_multi!`). The files have the same layout and content as
+on the CPU path: labels are computed from every step by the same code, and a
+sample keeps its index. Trajectories agree with the CPU path to solver
+tolerance, not bit for bit. Check a GPU run against a CPU run of the same
+sweep with
+
+```sh
+julia --project=scripts scripts/compare_dynstab.jl <cpu output root> <gpu output root> --tol 1e-5
+```
+
+which matches samples by scenario, so the two runs may use different numbers
+of processes.
+
+Three differences from the CPU path matter when sizing a run:
+
+- **Early stop saves disk space, not GPU time.** With `early_stop_deg`, a
+  sample is cut where the CPU path would have stopped, but the batch it belongs
+  to is integrated to `t_final`.
+- **The device stores every step of every saved row** until the batch is
+  done; `downsample` is applied afterwards on the host. Memory therefore grows
+  with `batch size × rows × steps`.
+- **One scenario that does not converge fails its batch.** The driver then
+  redoes that batch one scenario at a time on the CPU and counts the samples
+  as `n_cpu_fallback` in the manifest.
+
+To use several GPUs, launch one process per GPU; each takes the GPU of its
+local rank and the scenarios of its rank, and writes its own shard.
+`scripts/hpc/gen-polaris-gpu.sh` (4 processes per node) and
+`scripts/hpc/gen-aurora-gpu.sh` (12 per node, one per GPU tile) are PBS
+examples.
+
+### The manifest
+
+Every run writes `<output_root>/manifest.json`: the git commit, machine,
+device, batch size, the SHA-256 of the sweep file, and for each shard its
+sample count, stable and unstable counts, size and SHA-256. A single-process
+run writes it at the end. After a run with several processes, merge the
+per-process parts once all of them are done:
+
+```sh
+julia --project=scripts scripts/generate_dynamics.jl <sweep.toml> --manifest-only
+```
+
+This fails if a process of the run left no part, so a manifest exists only
+for a complete run. The output root is `output_root` of the sweep file, or the
+environment variable `DYNSTAB_OUTPUT_ROOT` when it is set; use the same value
+as for the run.
 
 ## HDF5 layout
 
