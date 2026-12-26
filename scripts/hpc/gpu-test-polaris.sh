@@ -1,6 +1,6 @@
 #!/bin/bash
-# GPU backend test suite (test/test_gpu_backend.jl) on ALCF Polaris (A100).
-# Expected result: `gpu_backend | 49  49`.
+# GPU test suite (test/test_gpu_backend.jl, test_gpu_results.jl, test_lockstep.jl,
+# test_batched_lu_ka.jl) on ALCF Polaris (A100, CUDA).
 #
 # Submit from the GradPower.jl repo root:
 #   qsub -A <alloc> scripts/hpc/gpu-test-polaris.sh

@@ -41,6 +41,7 @@ PPN=4
 DEPTH=8
 NODES=$(wc -l < "${PBS_NODEFILE:-/dev/null}" 2>/dev/null || echo 1)
 NRANKS=$(( NODES * PPN ))
+export WORLD_SIZE=$NRANKS
 
 # results dirs are split by rank and need to be merged after data generation
 JOBID="${PBS_JOBID:-local}"; JOBID="${JOBID%%.*}"     # job name 7300792.polaris-pbs-01 has rank output dir: 7300792
