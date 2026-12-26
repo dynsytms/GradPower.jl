@@ -19,7 +19,7 @@ A Julia package for **GPU-accelerated power-system dynamic simulation**.
 `GradPower.jl` parses standard PSS/E input files (`.raw` + `.dyr`), solves the
 power flow, and integrates the differential-algebraic equations of a
 multi-machine power system through fault contingencies. Simulations can run on
-CPU or NVIDIA GPU, and multiple contingency scenarios can be batched in a single
+CPU or on NVIDIA and Intel GPUs, and multiple contingency scenarios can be batched in a single
 call.
 
 ## Features
@@ -181,14 +181,16 @@ converge to the same `newton_tol`; on ACTIVSg2000 they cut factorizations from
 `jacobian_reuse=false, predictor=false` for full Newton from the previous
 state. They apply to `:monolithic` and `:schur`.
 
-### GPU acceleration (NVIDIA)
+### GPU acceleration (NVIDIA and Intel)
 
-With CUDA.jl and a GPU sparse direct solver installed (CUDSS.jl or
-SparseDirectSolver.jl), the CUDA extension loads automatically. All
-residual/Jacobian assembly and the sparse direct solve run on the GPU:
+The GPU integrators are written against KernelAbstractions.jl and run on NVIDIA
+GPUs (CUDA.jl with CUDSS.jl and/or SparseDirectSolver.jl) and on Intel GPUs
+(oneAPI.jl with SparseDirectSolver.jl). Loading the GPU package activates the
+matching extension. All residual/Jacobian assembly and the sparse direct solve
+run on the device:
 
 ```julia
-using GradPower, CUDA, CUDSS
+using GradPower, CUDA, CUDSS            # Intel: using GradPower, oneAPI, SparseDirectSolver
 
 sys = from_psse("examples/ieee9_v33.raw", "examples/ieee9bus_gov.dyr")
 build_network!(sys)
@@ -198,30 +200,37 @@ dp = DynamicProblem(sys)
 initialize_dynamics!(dp, sys)
 add_event!(sys, ContingencyEvent(1, 0.02, 0.1, 0.2))
 
-# Build GPU layout for M scenarios
-ext = Base.get_extension(GradPower, :GradPowerCUDAExt)
+# Build the device layout for M scenarios
 M   = 16
-gbl = ext.GpuBatchedLayout(dp, sys, M)
+gbl = GpuBatchedLayout(dp, sys, M)
 
-# Integrate on GPU — monolithic cuDSS solver
-tvec, trajs = ext.integrate_gpu_cudss!(gbl, sys, 1.0; dt=1.0/120.0)
+# Integrate on the GPU — monolithic Newton
+tvec, trajs = integrate_gpu_cudss!(gbl, sys, 1.0; dt=1.0/120.0)
 
 # Or use the Schur-complement solver (faster for large systems)
-tvec, trajs = ext.integrate_gpu_schur_cudss!(gbl, sys, 1.0; dt=1.0/120.0)
+gbl = GpuBatchedLayout(dp, sys, M)
+tvec, trajs = integrate_gpu_schur_cudss!(gbl, sys, 1.0; dt=1.0/120.0)
 ```
 
-`GpuBatchedLayout` picks the GPU solver with
+`GpuBatchedLayout` picks the sparse direct solver with
 `linear_solver=CUDSSBackend()` or `linear_solver=SparseDirectSolverBackend()`.
-Without the keyword it uses CUDSS when CUDSS.jl is loaded, else
-SparseDirectSolver.jl. The `integrate_gpu_*` functions keep their names
-whichever solver the layout holds:
+Without the keyword, an Intel GPU uses SparseDirectSolver.jl; an NVIDIA GPU uses
+cuDSS below 128 scenarios and SparseDirectSolver.jl from 128 scenarios when it
+is loaded. The `integrate_gpu_*` functions keep their names whichever solver
+the layout holds, and `backend=` selects the KernelAbstractions backend
+explicitly (`KernelAbstractions.CPU()` runs the same code without a GPU).
+Earlier code that reached these functions through
+`Base.get_extension(GradPower, :GradPowerCUDAExt)` still works.
 
 ```julia
 using GradPower, CUDA, SparseDirectSolver
 
-gbl = ext.GpuBatchedLayout(dp, sys, M; linear_solver=SparseDirectSolverBackend())
-tvec, trajs = ext.integrate_gpu_cudss!(gbl, sys, 1.0; dt=1.0/120.0)
+gbl = GpuBatchedLayout(dp, sys, M; linear_solver=SparseDirectSolverBackend())
+tvec, trajs = integrate_gpu_cudss!(gbl, sys, 1.0; dt=1.0/120.0)
 ```
+
+See the documentation for running on ALCF Aurora and Polaris
+(`docs/src/guides/alcf_hpc.md`).
 
 Measured on a Quadro GV100 vs a 4× Xeon Gold 6140 (one core per scenario),
 ACTIVSg70k (216k unknowns), 1 s with a bus fault, both with Jacobian reuse:

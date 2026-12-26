@@ -33,6 +33,7 @@ makedocs(;
             "Integrators and Newton options" => "guides/integrators.md",
             "Recording and early stop" => "guides/recording.md",
             "Linear solvers and GPU" => "guides/solvers_gpu.md",
+            "Running on ALCF Aurora and Polaris" => "guides/alcf_hpc.md",
             "Generating training data" => "guides/datasets.md",
             "Supported models and input files" => "guides/models.md",
         ],

@@ -6,7 +6,7 @@ GradPower reads a power network (`.raw`) and its dynamic models (`.dyr`), solves
 power flow, and integrates the differential-algebraic equations (DAE) of the
 whole system through faults, line trips, generator and load outages, and load
 changes. It is built to run **many** simulations: scenarios can be batched on CPU
-threads or on an NVIDIA GPU, and the output can be reduced to exactly what a
+threads or on an NVIDIA or Intel GPU, and the output can be reduced to exactly what a
 study or a machine-learning dataset needs.
 
 For steady-state loadability studies, [`runcpf`](@ref) traces operating points
@@ -55,7 +55,7 @@ GradPower is not registered yet. From the Julia REPL:
 pkg> add https://github.com/dynsytms/GradPower.jl
 ```
 
-For the GPU path also add `CUDA` and `CUDSS` (see [Linear solvers and GPU](guides/solvers_gpu.md)).
+For the GPU path also add `CUDA` and `CUDSS` (NVIDIA) or `oneAPI` and `SparseDirectSolver` (Intel); see [Linear solvers and GPU](guides/solvers_gpu.md).
 
 ## Where to start
 

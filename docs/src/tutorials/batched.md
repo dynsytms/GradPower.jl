@@ -113,5 +113,5 @@ round.(peak, digits = 5)
 
 ## Batches on the GPU
 
-On an NVIDIA GPU the same kind of batch can run entirely on the device, where
+On an NVIDIA or Intel GPU the same kind of batch can run entirely on the device, where
 it pays off for large networks. See [Linear solvers and GPU](../guides/solvers_gpu.md).
